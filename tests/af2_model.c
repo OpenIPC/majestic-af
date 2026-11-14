@@ -308,12 +308,10 @@ TEST passes_a_shelf_on_the_way_to_the_crest(void) {
     PASS();
 }
 
-/* A crest just beyond the wide window: the sweep either starts on its falling flank (FV only
- * falls from the first sample) or ends on its rising one. Neither is a crest INSIDE a window --
- * the top is only the sweep's edge -- so the pass must not report it, and must put the lens back
- * where the board left it rather than on that edge. */
+/* A crest well beyond the wide window: no sweep sees any of it, so the pass must not invent
+ * one, and must put the lens back where the board left it rather than on a sweep's edge. */
 TEST a_crest_beyond_the_wide_window_is_not_found(void) {
-    double offsets[] = {5200, -5600};
+    double offsets[] = {9000, -9000};
     for (unsigned o = 0; o < 2; o++)
     for (int d = -1; d <= 1; d += 2) {
         Lens l = lens(offsets[o], 300, 550, d, 0xbeefu ^ (unsigned)(o * 3 + d + 1));
@@ -326,6 +324,40 @@ TEST a_crest_beyond_the_wide_window_is_not_found(void) {
             static char msg[160];
             snprintf(msg, sizeof msg, "crest at %.0f board %+d: found=%d ended at %.0f",
                      offsets[o], d, p.out_found_crest, l.pos);
+            FAILm(msg);
+        }
+    }
+    PASS();
+}
+
+/* A crest just past either edge of the wide window shows itself there: the NEAR sweep starts on
+ * its falling flank (FV only falls, and the return climbs back up past the start), or ends still
+ * climbing. Measured on an SSC377D with a pelco-xm lens board at the x1.0 stop: the board left
+ * focus 4.5 s off, the return climbed from 43 to 412, and the pass reported no contrast and put
+ * the lens back in the blur. It must follow the crest and land on it. */
+TEST a_crest_just_past_the_wide_window_is_followed(void) {
+    /* Where the wide sweep really begins depends on the slack the board left: one backlash short
+     * of the dead-reckoned edge when it was last taken up NEAR. Crests are placed past that real
+     * edge, near enough for the sweep's first samples to stand on the flank. */
+    static const struct { double past; double width; int far; } cs[] = {
+        {100, 200, 1}, {250, 200, 1}, {100, 300, 1}, {300, 300, 1}, {600, 900, 1}, {1000, 900, 1},
+        {300, 900, 0}, {600, 900, 0}, {1500, 900, 0},
+    };
+    for (unsigned i = 0; i < sizeof cs / sizeof *cs; i++)
+    for (int d = -1; d <= 1; d += 2)
+    for (int lag = 0; lag < 2; lag++) {
+        /* FAR: the sweep starts at 4470 (3920 with the slack NEAR). NEAR: it ends ~9.5 s on. */
+        double edge = cs[i].far ? (d > 0 ? 4470 : 3920) : (d > 0 ? -5030 : -5520);
+        double off = cs[i].far ? edge + cs[i].past : edge - cs[i].past;
+        Lens l = lens(off, cs[i].width, 550, d, 0xed6eu ^ (unsigned)(i * 31 + d + 1 + lag * 101));
+        if (lag) l = lagged(l);
+        AfParams p = defaults();
+        p.budget_ms = 90000;   /* the engine's (AF_TOTAL_BUDGET_MS) */
+        double f = run(&l, &p);
+        if (!p.out_found_crest || f < (lag ? 0.6 : 0.85) || p.out_window != 2) {
+            static char msg[200];
+            snprintf(msg, sizeof msg, "crest at %.0f width %.0f board %+d lag %d: found=%d window=%d land=%.0f%% at %.0f",
+                     off, cs[i].width, d, lag, p.out_found_crest, p.out_window, f * 100, l.pos);
             FAILm(msg);
         }
     }
@@ -509,6 +541,7 @@ SUITE(af2_suite) {
     RUN_TEST(return_recognises_a_crest_that_reads_lower);
     RUN_TEST(passes_a_shelf_on_the_way_to_the_crest);
     RUN_TEST(a_crest_beyond_the_wide_window_is_not_found);
+    RUN_TEST(a_crest_just_past_the_wide_window_is_followed);
     RUN_TEST(a_budget_shorter_than_the_first_move);
     RUN_TEST(a_crest_near_the_start_on_a_real_clock);
     RUN_TEST(a_broad_crest_just_past_the_window_is_followed);

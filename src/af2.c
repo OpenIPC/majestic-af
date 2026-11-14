@@ -588,6 +588,31 @@ unsigned af2_run(AfIO *io, AfParams *p) {
                 s.crest = 0;
                 final = sweep_to_crest(&s, AF2_NEAR, 0, wreach);
                 found = s.crest && s.inside;
+                // The wide sweep's ends are only edges of a search, not of the lens's travel, and
+                // a crest just past one shows itself there: FV only FALLS from where the sweep
+                // began (the crest is at or past the FAR edge, and the sweep's return has climbed
+                // back up to it), or still RISES where it ran out of reach (the crest is past the
+                // NEAR edge). Measured on an SSC377D with a pelco-xm lens board at the x1.0 stop:
+                // the board left focus 4.5 s off, the return climbed from 43 to 412 at the FAR edge,
+                // and the pass then reported no contrast and drove the lens back to the blur.
+                // So follow the crest the way it lies, as the short window does, until a sweep
+                // sees it fall away: from the return's landing FAR, or on NEAR past the edge.
+                int dir = AF2_NEAR;
+                for (int n = 0; n < 4 && !found && !cancelled(&s) && now(&s) < s.deadline; n++) {
+                    if (s.rising_end) {
+                        s.base_v = s.start_v;   // the rise so far counts: it climbed from there
+                    } else if (n == 0 && s.crest && s.fell_first) {
+                        dir = AF2_FAR;          // behind the FAR edge, where the return now stands
+                    } else {
+                        break;
+                    }
+                    s.crest = 0;
+                    final = sweep_to_crest(&s, dir, 0, more);
+                    s.base_v = 0;
+                    // FV only falls ahead: the lens is on the crest (it fell away behind it too),
+                    // and the return has landed back on it.
+                    found = s.crest && (s.inside || s.fell_first);
+                }
             }
         }
     }
