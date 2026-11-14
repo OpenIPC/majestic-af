@@ -121,6 +121,12 @@ static void drive_focus(S *s, long signed_ms) {
 // to AF2_JITTER_K times that spread, never under a sixteenth of the floor -- the bar
 // every other "real rise" test in this file already uses. After a zoom the board
 // may still be moving focus, nothing stopped was read, and the eighth stands.
+//
+// A floor can also wander by more than an eighth: on an SSC377D with a pelco-xm lens board
+// (OpenIPC/majestic#373) the board goes on moving focus after a zoom-out and the floor drifts
+// 64-78 at the x1.0 stop, against a crest of ~450. A sweep took a rise of 8 for the crest and
+// reported `done` 6x below it. AfParams.min_rise_pct is the operator's own bar where that is
+// so, and it replaces both of the above.
 #define AF2_RISE_MIN 8
 #define AF2_JITTER_K 4
 static int peak_is_real(const S *s, unsigned top, unsigned floorv) {
@@ -133,6 +139,7 @@ static int peak_is_real(const S *s, unsigned top, unsigned floorv) {
         unsigned nb = j > lo ? (j < bar ? (unsigned)j : bar) : lo;
         bar = nb;
     }
+    if (s->p->min_rise_pct > 0) bar = (unsigned)((unsigned long long)floorv * (unsigned)s->p->min_rise_pct / 100);
     if (bar < AF2_RISE_MIN) bar = AF2_RISE_MIN;
     return rise >= bar;
 }
@@ -598,6 +605,7 @@ unsigned af2_run(AfIO *io, AfParams *p) {
                 // So follow the crest the way it lies, as the short window does, until a sweep
                 // sees it fall away: from the return's landing FAR, or on NEAR past the edge.
                 int dir = AF2_NEAR;
+                unsigned seen = s.crest ? s.crest_v : 0;   // the crest this sweep saw, if any
                 for (int n = 0; n < 4 && !found && !cancelled(&s) && now(&s) < s.deadline; n++) {
                     if (s.rising_end) {
                         s.base_v = s.start_v;   // the rise so far counts: it climbed from there
@@ -612,6 +620,16 @@ unsigned af2_run(AfIO *io, AfParams *p) {
                     // FV only falls ahead: the lens is on the crest (it fell away behind it too),
                     // and the return has landed back on it.
                     found = s.crest && (s.inside || s.fell_first);
+                    // FV neither rose nor fell going FAR from the crest the return climbed onto:
+                    // the lens is held at the FAR end stop, on that crest. At the x1.0 stop of the
+                    // SSC377D's pelco-xm lens the crest is a pulse or two short of it (traced:
+                    // flat at 466 for 11 s, then `failed` and the lens driven back to the blur).
+                    // Judged by the stopped reading the sweep ends on, against the crest seen.
+                    if (!found && dir == AF2_FAR && !s.crest && !s.rising_end && seen &&
+                        (long)final * 100 >= (long)seen * 90) {
+                        found = 1;
+                        s.crest_v = final;
+                    }
                 }
             }
         }

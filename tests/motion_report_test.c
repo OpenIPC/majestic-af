@@ -219,10 +219,12 @@ const char *config_get_string(const char *path, const char *param) {
     if (param && !strcmp(param, "lensFovV")) return cfg_fov_v;
     return param && !strcmp(param, "port") ? port_name : "fake";
 }
-static int cfg_preset_max = 32, cfg_preset_ms = 300;   /* a short travel, for the tests */
+static int cfg_preset_max = 32, cfg_preset_ms = 300;
+static int cfg_zoom_out_settle_ms = 0;   /* ptz.zoomOutSettleMs: unset */   /* a short travel, for the tests */
 int config_get_int(const char *path, const char *param) {
     (void)path;
     if (param && !strcmp(param, "presetMax")) return cfg_preset_max;
+    if (param && !strcmp(param, "zoomOutSettleMs")) return cfg_zoom_out_settle_ms;
     if (param && !strcmp(param, "presetMs")) return cfg_preset_ms < 500 ? 500 : cfg_preset_ms;
     return param && !strcmp(param, "address") ? INT_MIN : 0;
 }
@@ -362,6 +364,35 @@ TEST a_lens_settling_after_a_zoom_is_focus_moving(void) {
     ASSERT_EQ(4, reports());
     ASSERT_EQ(0, rep[3].moving);
     ASSERT_EQ(PTZ_AXIS_FOCUS, rep[3].axis);
+    fake.zoom_settle_ms = 0;
+    stop();
+    PASS();
+}
+
+// After a zoom-OUT a lens board can go on moving focus for longer (ptz.zoomOutSettleMs): the
+// settle the after-zoom pass waits out is that one, and a zoom-in keeps the actuator's. Unset,
+// a zoom-out waits the actuator's own, as before.
+TEST a_zoom_out_settles_for_its_own_time(void) {
+    start(false);
+    fake.zoom_settle_ms = 300;
+    ASSERT(motion_move(PTZ_WIDE, 100));
+    sleep_ms(200);   // the deadline stops the zoom
+    long w = motion_zoom_settle_ms();
+    ASSERTm("unset: a zoom-out waits zoom_settle_ms", w > 0 && w <= 300);
+    sleep_ms(400);
+    cfg_zoom_out_settle_ms = 900;
+    ASSERT(motion_move(PTZ_WIDE, 100));
+    sleep_ms(200);
+    w = motion_zoom_settle_ms();
+    ASSERTm("a zoom-out must wait out ptz.zoomOutSettleMs", w > 500 && w <= 900);
+    sleep_ms(1000);
+    ASSERT_EQ(0, motion_zoom_settle_ms());
+    ASSERT(motion_move(PTZ_TELE, 100));
+    sleep_ms(200);
+    w = motion_zoom_settle_ms();
+    ASSERTm("a zoom-in keeps zoom_settle_ms", w > 0 && w <= 300);
+    sleep_ms(400);
+    cfg_zoom_out_settle_ms = 0;
     fake.zoom_settle_ms = 0;
     stop();
     PASS();
@@ -1432,6 +1463,7 @@ SUITE(motion_report_suite) {
     RUN_TEST(a_drive_cut_short_by_closing_is_ended);
     RUN_TEST(a_takeover_mid_pass_leaves_no_focus_report_behind);
     RUN_TEST(a_lens_settling_after_a_zoom_is_focus_moving);
+    RUN_TEST(a_zoom_out_settles_for_its_own_time);
     RUN_TEST(a_lens_with_its_own_focus_books_no_pass);
     RUN_TEST(a_pan_books_a_pass_unless_the_lens_focuses_itself_now);
     RUN_TEST(a_diagonal_is_a_move_on_both_axes);

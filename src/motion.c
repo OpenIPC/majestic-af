@@ -27,7 +27,7 @@
 // How long the wire must be quiet after a manual zoom before the follow-up
 // focus pass starts. A held button re-arms the deadline every tick, so this
 // elapses only once the operator has let go. A lens that goes on moving focus
-// after the stop (Actuator.zoom_settle_ms) makes the wait that long instead.
+// after the stop (Actuator.zoom_settle_ms, ptz.zoomOutSettleMs) makes the wait that long instead.
 #define MOTION_BOOK_QUIET_MS 700
 
 // Watchdog tick. Deadlines land within a tick of where they were asked for,
@@ -98,6 +98,8 @@ static long mo_idle_since;                // when manual motion last ended
 static bool mo_zoom_moving;
 static long mo_zoom_settle_until;
 static long mo_zoom_late_until;   /* until when the lens may still make a last move (zoom_late_ms) */
+static bool mo_zoom_out;          /* the last zoom started was a zoom-out (its end bounce included) */
+static long mo_zoom_out_settle;   /* ptz.zoomOutSettleMs as that zoom started; 0 = unset */
 // A zoom-out's end bounce (Actuator.zoom_out_bounce_ms): 1 = carrying the zoom-out on past the
 // stop, 2 = zooming back in, 3 = a stop that missed the wire, being retried (no new bounce);
 // 0 = none. Any new verb abandons it.
@@ -260,6 +262,23 @@ static void report_focus_locked(void) {
     ptz_motion_report(busy, PTZ_AXIS_FOCUS, -1);
 }
 
+// How long the lens goes on moving focus by itself after the zoom that just stopped. A zoom-out
+// can set its own (ptz.zoomOutSettleMs): a lens board that moves focus for longer after one.
+// Measured on an SSC377D with a pelco-xm lens board sold apart from its lens
+// (OpenIPC/majestic#373): ~14 s after a zoom-out from X3.2 to the wide stop, nothing to see after
+// a zoom back in, and a pass started 3 s after the zoom-out fought it. Unset, every zoom waits
+// the actuator's own zoom_settle_ms, as before.
+static long zoom_settle_locked(void) {
+    if (!mo_act) {
+        return 0;
+    }
+    long s = mo_act->zoom_settle_ms;
+    if (mo_zoom_out && mo_zoom_out_settle > 0) {
+        s = mo_zoom_out_settle;
+    }
+    return s;
+}
+
 // End the manual move: stop the motor, remember when the wire went quiet, and
 // ask for the follow-up focus if a zoom is still waiting for one. Every move
 // that ends re-arms it, so the pass waits out a whole session at the pad
@@ -310,7 +329,7 @@ static void end_move_locked(bool bounce_ok) {
     report_motion_locked();
     if (mo_zoom_moving) {
         mo_zoom_moving = false;
-        mo_zoom_settle_until = mo_idle_since + (mo_act ? mo_act->zoom_settle_ms : 0);
+        mo_zoom_settle_until = mo_idle_since + zoom_settle_locked();
         mo_zoom_late_until = mo_idle_since + (mo_act ? mo_act->zoom_late_ms : 0);
         // The lens MCU goes on pulling focus along its curve after the stop:
         // still the camera changing its own picture, for as long as it does.
@@ -355,9 +374,8 @@ static void *motion_thread(void *arg) {
         // seconds. The booking stays; it starts once the wire is quiet.
         bool busy = mo_verb != PTZ_STOP;
         bool own_focus = own_focus_locked();
-        long quiet = mo_act && mo_act->zoom_settle_ms > MOTION_BOOK_QUIET_MS
-                         ? mo_act->zoom_settle_ms
-                         : MOTION_BOOK_QUIET_MS;
+        long settle = zoom_settle_locked();
+        long quiet = settle > MOTION_BOOK_QUIET_MS ? settle : MOTION_BOOK_QUIET_MS;
         pthread_mutex_unlock(&mo_mu);
 
         // Outside mo_mu, always: the engine's calls take af_mu and may spawn a
@@ -981,12 +999,16 @@ static bool move(enum PtzVerb v, int ms, int pct, int steps) {
         // verb that happened to be last lost the follow-up focus entirely.
         mo_zoom_dirty = true;
         mo_zoom_moving = true;
+        mo_zoom_out = v == PTZ_WIDE;
+        if (mo_zoom_out) {   // read here, not on the watchdog's tick
+            mo_zoom_out_settle = setting_int(&SET_ZOOM_OUT_SETTLE_MS);
+        }
     } else if (mo_zoom_moving) {
         // Any other verb replaces the zoom on the wire: the zoom stopped here, and the board's
         // settle and late window count from now, not from the end of whatever replaced it. The
         // follow-up pass still waits out the whole session at the pad (mo_rebook).
         mo_zoom_moving = false;
-        mo_zoom_settle_until = now_ms() + (mo_act ? mo_act->zoom_settle_ms : 0);
+        mo_zoom_settle_until = now_ms() + zoom_settle_locked();
         mo_zoom_late_until = now_ms() + (mo_act ? mo_act->zoom_late_ms : 0);
     }
     if (ptz_verb_is_pantilt(v)) {
@@ -1063,7 +1085,7 @@ bool motion_preset(enum PtzPresetOp op, int n) {
     report_motion_locked();
     if (mo_zoom_moving) {   // a zoom it replaced has stopped here (stop_other_locked)
         mo_zoom_moving = false;
-        mo_zoom_settle_until = now + (mo_act ? mo_act->zoom_settle_ms : 0);
+        mo_zoom_settle_until = now + zoom_settle_locked();
         mo_zoom_late_until = now + (mo_act ? mo_act->zoom_late_ms : 0);
     }
     pthread_mutex_unlock(&mo_mu);
@@ -1311,7 +1333,7 @@ long motion_zoom_settle_ms(void) {
     pthread_mutex_lock(&mo_mu);
     long r;
     if (mo_zoom_moving) {
-        r = mo_act ? mo_act->zoom_settle_ms : 0;   // still zooming: the whole settle is ahead
+        r = zoom_settle_locked();   // still zooming: the whole settle is ahead
     } else {
         r = mo_zoom_settle_until - now_ms();
     }

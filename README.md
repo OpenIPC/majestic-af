@@ -226,6 +226,16 @@ backend's) are reachable through the `ptzpreset` command (`set:<n>`, `go:<n>`, `
 none) bounds N, and a go-to holds the head for `ptz.presetMs` (default 4000 ms)
 while it travels, ending without a stop so the head is not halted short.
 
+A continuous lens board that tracks its lens badly after a zoom has three
+settings of its own. `ptz.focusSearchMs` (default 4000 ms) is how far either
+side of where the board left focus the search goes when it finds nothing close
+by. `ptz.focusMinRise` (percent, default 0: worked out from the picture) is how
+far a peak must stand above the blurred picture to count as focus.
+`ptz.zoomOutSettleMs` (default 0: as after a zoom-in) is how long autofocus
+waits after a zoom-out for the board to finish moving focus by itself. An
+SSC377D with a pelco-xm board sold apart from its lens (OpenIPC/majestic#373)
+uses 16000, 50 and 25000.
+
 An IR-cut filter whose coil sits behind a motor chip, rather than on SoC pins
 the core drives itself, follows majestic's night mode where its backend sets
 `ircut_follows_night` (`include/actuator.h`). At each switch the core sends

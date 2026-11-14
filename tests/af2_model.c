@@ -31,6 +31,9 @@ typedef struct {
     double peak, width, floor, peak_h;   /* engine is NOT told these */
     double backlash;
     double sh_lo, sh_hi;   /* a flat FV shelf on the FAR approach: [peak+lo, peak+hi] */
+    double stop_far;                  /* nonzero: the FAR end stop, which the lens cannot pass */
+    double bump_at, bump_w, bump_h;   /* a small second peak of bump_h (of the crest's height): the
+                                       * floor's own wander, where nothing is in focus */
     double rev_pen;        /* the same crest reads LOWER once the motor has reversed --
                             * different backlash, different sampling phase. Traced at 96.7 %
                             * on an 85H50AI, under the return's 95 % target, so the fall
@@ -54,7 +57,13 @@ static double sharpf(Lens *l) {
     double ad = d < 0 ? -d : d;
     if (l->sh_hi > 0 && d > l->sh_lo && d < l->sh_hi) ad = l->sh_hi;
     double x = ad / l->width;
-    return exp(-x * x);
+    double v = exp(-x * x);
+    if (l->bump_h > 0) {
+        double b = (l->pos - l->bump_at) / l->bump_w;
+        double bv = l->bump_h * exp(-b * b);
+        if (bv > v) v = bv;
+    }
+    return v;
 }
 
 static long io_now(void *c) { return ((Lens *)c)->vclock; }
@@ -86,6 +95,7 @@ static void advance(Lens *l, long ms) {
         double move = ms;
         if (l->slack > 0) { double k = move < l->slack ? move : l->slack; l->slack -= k; move -= k; }
         l->pos += l->cmd * move;
+        if (l->stop_far != 0 && l->pos > l->stop_far) l->pos = l->stop_far;
     }
     l->vclock += ms;
 }
@@ -364,6 +374,92 @@ TEST a_crest_just_past_the_wide_window_is_followed(void) {
     PASS();
 }
 
+/* ptz.focusSearchMs: a lens board that does not track its lens can leave focus far past af2's
+ * own wide window, where the wide sweep sees only the floor. Measured on an SSC377D with a
+ * pelco-xm lens board bought apart from its lens: after a zoom to x3.2 the crest lay ~7 s of FAR
+ * drive away, ~12 s at x4.0. Set wider, the wide sweep finds it. */
+TEST a_configured_search_reaches_a_crest_far_off(void) {
+    double offsets[] = {6000, 7000, 8500, -6500, -8500};
+    double widths[] = {200, 300};
+    for (unsigned o = 0; o < sizeof offsets / sizeof *offsets; o++)
+    for (unsigned w = 0; w < sizeof widths / sizeof *widths; w++)
+    for (int d = -1; d <= 1; d += 2)
+    for (int lag = 0; lag < 2; lag++) {
+        Lens l = lens(offsets[o], widths[w], 550, d, 0xfa77u ^ (unsigned)(o * 31 + w * 7 + d + 1 + lag * 101));
+        if (lag) l = lagged(l);
+        AfParams p = defaults();
+        p.budget_ms = 90000;   /* the engine's (AF_TOTAL_BUDGET_MS) */
+        p.wide_ms = 10000;
+        double f = run(&l, &p);
+        if (!p.out_found_crest || f < (lag ? 0.6 : 0.85) || p.out_window != 2) {
+            static char msg[200];
+            snprintf(msg, sizeof msg, "crest at %.0f width %.0f board %+d lag %d: found=%d window=%d land=%.0f%% time=%ld",
+                     offsets[o], widths[w], d, lag, p.out_found_crest, p.out_window, f * 100, l.vclock);
+            FAILm(msg);
+        }
+    }
+    PASS();
+}
+
+/* ptz.focusMinRise: where the blurred picture wanders by more than an eighth -- on that SSC377D a
+ * floor of ~70 drifting to 78 while the board moved focus, against a crest of ~450 -- a sweep
+ * takes the wander for a crest and reports `done` far below the real one. With the bar raised to
+ * half the floor it passes the wander by and finds the crest. */
+TEST a_raised_rise_bar_passes_a_wandering_floor(void) {
+    double crests[] = {-7000, 7000};
+    double bumps[] = {600, -900, 2500};
+    for (unsigned c = 0; c < 2; c++)
+    for (unsigned b = 0; b < 3; b++)
+    for (int d = -1; d <= 1; d += 2)
+    for (int lag = 0; lag < 2; lag++) {
+        Lens l = lens(crests[c], 300, 550, d, 0xb0b0u ^ (unsigned)(c * 31 + b * 7 + d + 1 + lag * 101));
+        if (lag) l = lagged(l);
+        l.floor = 70; l.peak_h = 450;
+        l.bump_at = bumps[b]; l.bump_w = 300; l.bump_h = 0.04;   /* +15 over the floor */
+        AfParams p = defaults();
+        p.budget_ms = 90000;
+        p.wide_ms = 10000;
+        p.min_rise_pct = 50;
+        double f = run(&l, &p);
+        if (!p.out_found_crest || f < (lag ? 0.6 : 0.85)) {
+            static char msg[200];
+            snprintf(msg, sizeof msg, "crest at %.0f bump at %.0f board %+d lag %d: found=%d window=%d land=%.0f%%",
+                     crests[c], bumps[b], d, lag, p.out_found_crest, p.out_window, f * 100);
+            FAILm(msg);
+        }
+    }
+    PASS();
+}
+
+/* The crest right beside the FAR end stop: at the x1.0 stop of that SSC377D's lens it is a pulse
+ * or two short of it. The wide sweep's FAR edge lies past the stop, so the lens starts the sweep
+ * clamped there, the sweep falls from it and its return climbs back onto the crest. Going on FAR
+ * from there FV can neither rise nor fall -- the lens is held at the stop, on the crest -- and that
+ * is focus, not a sweep that found nothing (traced: flat at 466 for 11 s, then `failed`). */
+TEST a_crest_against_the_far_stop_is_kept(void) {
+    static const struct { double crest; long wide; } cs[] = {
+        {4200, 0}, {4400, 0}, {9300, 10000}, {9800, 10000},
+    };
+    for (unsigned i = 0; i < sizeof cs / sizeof *cs; i++)
+    for (int d = -1; d <= 1; d += 2)
+    for (int lag = 0; lag < 2; lag++) {
+        Lens l = lens(cs[i].crest, 300, 550, d, 0x5709u ^ (unsigned)(i * 31 + d + 1 + lag * 101));
+        if (lag) l = lagged(l);
+        l.stop_far = cs[i].crest + 120;
+        AfParams p = defaults();
+        p.budget_ms = 90000;
+        p.wide_ms = cs[i].wide;
+        double f = run(&l, &p);
+        if (!p.out_found_crest || f < (lag ? 0.6 : 0.85)) {
+            static char msg[200];
+            snprintf(msg, sizeof msg, "crest at %.0f, stop 120 past it, wide %ld, board %+d lag %d: found=%d window=%d land=%.0f%% at %.0f",
+                     cs[i].crest, cs[i].wide, d, lag, p.out_found_crest, p.out_window, f * 100, l.pos);
+            FAILm(msg);
+        }
+    }
+    PASS();
+}
+
 /* A budget shorter than the first move to the window edge: the move itself must stop at the
  * deadline (af2.h: never blocks beyond budget_ms), not only the sweep after it. */
 TEST a_budget_shorter_than_the_first_move(void) {
@@ -542,6 +638,9 @@ SUITE(af2_suite) {
     RUN_TEST(passes_a_shelf_on_the_way_to_the_crest);
     RUN_TEST(a_crest_beyond_the_wide_window_is_not_found);
     RUN_TEST(a_crest_just_past_the_wide_window_is_followed);
+    RUN_TEST(a_configured_search_reaches_a_crest_far_off);
+    RUN_TEST(a_raised_rise_bar_passes_a_wandering_floor);
+    RUN_TEST(a_crest_against_the_far_stop_is_kept);
     RUN_TEST(a_budget_shorter_than_the_first_move);
     RUN_TEST(a_crest_near_the_start_on_a_real_clock);
     RUN_TEST(a_broad_crest_just_past_the_window_is_followed);

@@ -1665,7 +1665,8 @@ static void af_run_one_pass(bool settle) {
                   .fv_samples = 5,
                   .fv_frame_ms = 40,
                   .window_ms = AF_WINDOW_MS,
-                  .wide_ms = AF_WIDE_MS,
+                  .wide_ms = setting_int(&SET_FOCUS_SEARCH_MS),
+                  .min_rise_pct = setting_int(&SET_FOCUS_MIN_RISE),
                   .trace = trf ? af_trace : NULL,
                   .trace_ctx = trf,
                   .cancel = &af_cancel};

@@ -135,6 +135,13 @@ TEST the_head_key_is_a_whole_plugin_key(void) {
     ASSERT(strstr(buf, "\"afAlgorithm\":{\"type\":\"string\",\"default\":\"af2\",") != NULL);
     ASSERT(strstr(buf, "\"frameWidth\":{\"type\":\"integer\",\"default\":0,") != NULL);
     ASSERT(strstr(buf, "\"frameHeight\":{\"type\":\"integer\",\"default\":0,") != NULL);
+    // The after-zoom focus keys: af2's and the actuator's own defaults, so a board that sets none
+    // is as before. focusMinRise's unit is a literal percent sign, which a printf format must
+    // escape: unescaped, glibc printed it and musl refused the whole description.
+    ASSERT(strstr(buf, "\"focusSearchMs\":{\"type\":\"integer\",\"default\":4000,") != NULL);
+    ASSERT(strstr(buf, "\"focusMinRise\":{\"type\":\"integer\",\"default\":0,"
+                       "\"minimum\":0,\"maximum\":1000,\"x-unit\":\"%\",") != NULL);
+    ASSERT(strstr(buf, "\"zoomOutSettleMs\":{\"type\":\"integer\",\"default\":0,") != NULL);
     // The object closes: the head is the last key, then properties, then the whole.
     size_t len = strlen(buf);
     ASSERT_EQ('}', buf[len - 1]);
