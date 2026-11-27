@@ -12,18 +12,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: majestic-af
+
+      - uses: actions/checkout@v4
+        with:
+          repository: OpenIPC/motors
+          ref: f803df84798ebee621cd8f3265a361c20901acbe
+          path: motors
+
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libjson-c-dev
 
       # A native configure builds the plugin .so on the host — catching compile
       # errors across plugin.c / engine.c / af2.c (the HAL seams stay undefined,
       # resolved at dlopen on the camera) — and, since this is not a cross build,
-      # also builds the offline model test.
+      # also builds the offline model tests including act_motorsd_test.
       - name: Configure
-        run: cmake -Bbuild -DCMAKE_BUILD_TYPE=Debug
+        run: cmake -S majestic-af -B build -DCMAKE_BUILD_TYPE=Debug
 
       - name: Build (plugin .so + host test)
-        run: cmake --build build
+        run: cmake --build build -j4
 
-      # The af2 search's regression guard: drives src/af2.c against a synthetic
-      # parfocal lens on a virtual clock. No hardware, runs in milliseconds.
-      - name: Run the af2 model suite
+      # The regression guard: runs offline af2/af3/blind_seek/actuator/schema/motorsd tests.
+      - name: Run the host test suite
         run: ctest --test-dir build --output-on-failure
