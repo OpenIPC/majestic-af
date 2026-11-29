@@ -167,7 +167,11 @@ if(NOT CMAKE_CROSSCOMPILING)
             tests/act_motorsd_test.c src/act_motorsd.c src/proto.c ${LIBMOTORS_DIR}/src/libmotors.c)
         target_include_directories(act_motorsd_test PRIVATE
             include tests ${LIBMOTORS_DIR}/include ${LOCAL_JSONC_INC} ${JSONC_INCLUDE_DIRS})
-        target_compile_definitions(act_motorsd_test PRIVATE FILE_BASENAME="act_motorsd")
+        # A test seam (ACT_MOTORSD_TEST), and a join window with room for a
+        # loaded CI runner -- yet under wait_for_op's 400 ms, which a lone
+        # count spends the whole window in before it goes out.
+        target_compile_definitions(act_motorsd_test PRIVATE FILE_BASENAME="act_motorsd"
+                                   ACT_MOTORSD_TEST=1 MD_JOIN_WAIT_MS=100)
         target_link_libraries(act_motorsd_test PRIVATE ${MOTORSD_JSONC_LIB} pthread)
         add_test(NAME act_motorsd COMMAND act_motorsd_test)
     endif()

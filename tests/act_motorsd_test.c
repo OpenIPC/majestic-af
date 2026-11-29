@@ -26,6 +26,7 @@
 #include <majestic/log.h>
 
 extern const Actuator act_motorsd;
+bool act_motorsd_test_holding_count(void);
 
 static char cfg_port[108];
 static int cfg_frame_w = 1060;
@@ -386,7 +387,14 @@ TEST queue_preserves_stop_and_preempts_focus_and_avoids_move_retry(void) {
      * (a second core gets there first): it still joins, as diagonal plus
      * remainder, rather than going out single-axis and interrupting it. */
     ASSERT(act_motorsd.move_steps(PTZ_LEFT, 40, 0));
-    usleep(5000);   /* inside MD_JOIN_WAIT_MS: the worker holds the first count */
+    /* Only once the worker holds it: before that, the queue-time merge would
+     * join the two and this would test nothing new. */
+    bool holding = false;
+    for (int i = 0; i < 200 && !holding; i++) {
+        holding = act_motorsd_test_holding_count();
+        if (!holding) usleep(1000);
+    }
+    ASSERT(holding);
     ASSERT(act_motorsd.move_steps(PTZ_DOWN, 25, 0));
     ASSERT(wait_for_op("\"duration_ms\":150"));
     pthread_mutex_lock(&test_mu);

@@ -301,11 +301,15 @@ static bool execute_pending(const char *sock_path, const struct MdCmd *cmd) {
     return true;
 }
 
-#define MD_JOIN_WAIT_MS 20
+#ifndef MD_JOIN_WAIT_MS
+#define MD_JOIN_WAIT_MS 20   /* the test build widens it, so a loaded runner stays inside */
+#endif
 
 static bool is_single_pan(enum PtzVerb v);
 static bool is_single_tilt(enum PtzVerb v);
 static enum PtzVerb combine_pantilt(enum PtzVerb pan_v, enum PtzVerb tilt_v);
+
+static bool md_join_waiting = false;   /* md_join_partner_locked holds a count */
 
 static bool is_single_count(const struct MdCmd *c) {
     return c->kind == MD_CMD_MOVE && c->steps > 0 &&
@@ -356,6 +360,7 @@ static void md_join_partner_locked(struct MdCmd *cmd) {
         return;
     }
     if (md_q_count == 0 && !md_stop) {
+        md_join_waiting = true;
         struct timespec until;
         clock_gettime(CLOCK_REALTIME, &until);
         until.tv_nsec += MD_JOIN_WAIT_MS * 1000000L;
@@ -368,6 +373,7 @@ static void md_join_partner_locked(struct MdCmd *cmd) {
                 break;
             }
         }
+        md_join_waiting = false;
     }
     if (md_q_count == 0 || md_stop) {
         return;
@@ -384,6 +390,17 @@ static void md_join_partner_locked(struct MdCmd *cmd) {
         md_q_count--;
     }
 }
+
+#ifdef ACT_MOTORSD_TEST
+/* Tests: is the worker holding a count it has taken, waiting for a partner?
+ * Lets a test send the partner then, rather than guess with a sleep. */
+bool act_motorsd_test_holding_count(void) {
+    pthread_mutex_lock(&md_mu);
+    bool holding = md_join_waiting;
+    pthread_mutex_unlock(&md_mu);
+    return holding;
+}
+#endif
 
 static void *md_cmd_worker(void *arg) {
     (void)arg;
