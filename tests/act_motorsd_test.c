@@ -382,6 +382,22 @@ TEST queue_preserves_stop_and_preempts_focus_and_avoids_move_retry(void) {
     seen_ops[0] = '\0';
     pthread_mutex_unlock(&test_mu);
 
+    /* The partner arrives after the worker has already taken the first count
+     * (a second core gets there first): it still joins, as diagonal plus
+     * remainder, rather than going out single-axis and interrupting it. */
+    ASSERT(act_motorsd.move_steps(PTZ_LEFT, 40, 0));
+    usleep(5000);   /* inside MD_JOIN_WAIT_MS: the worker holds the first count */
+    ASSERT(act_motorsd.move_steps(PTZ_DOWN, 25, 0));
+    ASSERT(wait_for_op("\"duration_ms\":150"));
+    pthread_mutex_lock(&test_mu);
+    const char *p_ld = strstr(seen_ops, "\"downleft\"");
+    ASSERT(p_ld != NULL);
+    ASSERT(strstr(p_ld, "\"duration_ms\":250") != NULL);
+    ASSERT(strstr(seen_ops, "\"down\"") == NULL);   /* never single-axis */
+    ASSERT(strstr(p_ld, "\"left\"") != NULL);       /* the remainder follows */
+    seen_ops[0] = '\0';
+    pthread_mutex_unlock(&test_mu);
+
     /* Manual stop aborts an in-flight focus pulse promptly. */
     cfg_hold_focus_completion = true;
     struct FocusWorkerArgs fargs = {.result = 999};

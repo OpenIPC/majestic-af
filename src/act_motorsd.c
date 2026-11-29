@@ -301,6 +301,90 @@ static bool execute_pending(const char *sock_path, const struct MdCmd *cmd) {
     return true;
 }
 
+#define MD_JOIN_WAIT_MS 20
+
+static bool is_single_pan(enum PtzVerb v);
+static bool is_single_tilt(enum PtzVerb v);
+static enum PtzVerb combine_pantilt(enum PtzVerb pan_v, enum PtzVerb tilt_v);
+
+static bool is_single_count(const struct MdCmd *c) {
+    return c->kind == MD_CMD_MOVE && c->steps > 0 &&
+           (is_single_pan(c->verb) || is_single_tilt(c->verb));
+}
+
+/* Two counts on different axes become one: `first` turns into the diagonal
+ * for the steps both share, and `rest` the longer axis's remainder (has_rest
+ * false when they are equal). False, changing nothing, unless one is a pan
+ * count and the other a tilt count. The motion layer joins a count to one
+ * still running on the other axis, and every motorsd driver takes a new
+ * single-axis move as replacing every other axis, so the join has to be made
+ * here, as one move. */
+static bool md_merge_counts(struct MdCmd *first, const struct MdCmd *second,
+                            struct MdCmd *rest, bool *has_rest) {
+    if (!is_single_count(first) || !is_single_count(second) ||
+        is_single_pan(first->verb) == is_single_pan(second->verb)) {
+        return false;
+    }
+    enum PtzVerb pan_v = is_single_pan(first->verb) ? first->verb : second->verb;
+    enum PtzVerb tilt_v = is_single_tilt(first->verb) ? first->verb : second->verb;
+    const struct MdCmd *longer = first->steps > second->steps ? first : second;
+    int shared = first->steps < second->steps ? first->steps : second->steps;
+    *has_rest = first->steps != second->steps;
+    if (*has_rest) {
+        *rest = (struct MdCmd){
+            .kind = MD_CMD_MOVE,
+            .verb = longer->verb,
+            .steps = longer->steps - shared,
+            .speed = longer->speed,
+        };
+    }
+    first->verb = combine_pantilt(pan_v, tilt_v);
+    first->steps = shared;
+    if (!first->speed) {
+        first->speed = second->speed;
+    }
+    return true;
+}
+
+/* The worker has taken a count on one axis. Its partner on the other axis,
+ * if the caller sends one, arrives a moment later -- a two-axis RelativeMove
+ * and a Follow jump send pan then tilt back to back -- and on a camera with
+ * more than one core the worker can get here first. Wait briefly for it, then
+ * merge, so the pair turns together. Under md_mu. */
+static void md_join_partner_locked(struct MdCmd *cmd) {
+    if (!is_single_count(cmd)) {
+        return;
+    }
+    if (md_q_count == 0 && !md_stop) {
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += MD_JOIN_WAIT_MS * 1000000L;
+        if (until.tv_nsec >= 1000000000L) {
+            until.tv_sec++;
+            until.tv_nsec -= 1000000000L;
+        }
+        while (md_q_count == 0 && !md_stop) {
+            if (pthread_cond_timedwait(&md_cv, &md_mu, &until) != 0) {
+                break;
+            }
+        }
+    }
+    if (md_q_count == 0 || md_stop) {
+        return;
+    }
+    struct MdCmd rest;
+    bool has_rest = false;
+    if (!md_merge_counts(cmd, &md_queue[md_q_head], &rest, &has_rest)) {
+        return;   /* a stop, a preset or another move comes next: leave it be */
+    }
+    if (has_rest) {
+        md_queue[md_q_head] = rest;   /* runs straight after the diagonal */
+    } else {
+        md_q_head = (md_q_head + 1) % MD_QUEUE_CAP;
+        md_q_count--;
+    }
+}
+
 static void *md_cmd_worker(void *arg) {
     (void)arg;
     char sock_path[sizeof md_socket];
@@ -316,7 +400,8 @@ static void *md_cmd_worker(void *arg) {
         struct MdCmd cmd = md_queue[md_q_head];
         md_q_head = (md_q_head + 1) % MD_QUEUE_CAP;
         md_q_count--;
-        md_cmd_busy = true;
+        md_cmd_busy = true;   /* before the join wait: a focus pulse waits for this count */
+        md_join_partner_locked(&cmd);
         pthread_mutex_unlock(&md_mu);
 
         bool ok = execute_pending(sock_path, &cmd);
@@ -585,36 +670,19 @@ static bool md_push_locked(const struct MdCmd *cmd) {
     md_focus_abort = true;
     md_focus_seq++;
 
-    /* Merge back-to-back orthogonal pan + tilt counts into one diagonal move
-     * for the shared duration plus the longer axis's remainder. */
-    if (cmd->kind == MD_CMD_MOVE && cmd->steps > 0 && md_q_count > 0 &&
-        (is_single_pan(cmd->verb) || is_single_tilt(cmd->verb))) {
-        int last_idx = (md_q_head + md_q_count - 1) % MD_QUEUE_CAP;
-        struct MdCmd *prev = &md_queue[last_idx];
-        if (prev->kind == MD_CMD_MOVE && prev->steps > 0 &&
-            ((is_single_pan(prev->verb) && is_single_tilt(cmd->verb)) ||
-             (is_single_tilt(prev->verb) && is_single_pan(cmd->verb)))) {
-            enum PtzVerb pan_v = is_single_pan(prev->verb) ? prev->verb : cmd->verb;
-            enum PtzVerb tilt_v = is_single_tilt(prev->verb) ? prev->verb : cmd->verb;
-            int shared = prev->steps < cmd->steps ? prev->steps : cmd->steps;
-            int rem = prev->steps > cmd->steps ? (prev->steps - cmd->steps)
-                                               : (cmd->steps - prev->steps);
-            enum PtzVerb rem_v = prev->steps > cmd->steps ? prev->verb : cmd->verb;
-            int rem_spd = prev->steps > cmd->steps ? prev->speed : cmd->speed;
-
-            prev->verb = combine_pantilt(pan_v, tilt_v);
-            prev->steps = shared;
-            if (!prev->speed) {
-                prev->speed = cmd->speed;
-            }
-            if (rem > 0 && md_q_count < MD_QUEUE_CAP) {
-                int tail = (md_q_head + md_q_count) % MD_QUEUE_CAP;
-                md_queue[tail] = (struct MdCmd){
-                    .kind = MD_CMD_MOVE,
-                    .verb = rem_v,
-                    .steps = rem,
-                    .speed = rem_spd,
-                };
+    /* A count on the other axis than the one queued last joins it (see
+     * md_merge_counts); one the worker has already taken is joined there. */
+    if (md_q_count > 0) {
+        struct MdCmd *prev = &md_queue[(md_q_head + md_q_count - 1) % MD_QUEUE_CAP];
+        struct MdCmd probe = *prev, rest;
+        bool has_rest = false;
+        /* Merged into a copy: a remainder with no room behind it would be
+         * lost, so a full queue takes the count as it came instead. */
+        if (md_merge_counts(&probe, cmd, &rest, &has_rest) &&
+            (!has_rest || md_q_count < MD_QUEUE_CAP)) {
+            *prev = probe;
+            if (has_rest) {
+                md_queue[(md_q_head + md_q_count) % MD_QUEUE_CAP] = rest;
                 md_q_count++;
             }
             pthread_cond_signal(&md_cv);
