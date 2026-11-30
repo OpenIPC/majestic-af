@@ -25,11 +25,16 @@ extern "C" {
 
 // One command per call. The two tokens mirror the legacy plugin_call shape so
 // the same entry can be driven over the TCP:4000 command server unchanged.
-//   cmd = "autofocus", val in { "run", "settle", "status", "daynight" }
+//   cmd = "autofocus", val in { "run", "settle", "status", "daynight:day",
+//                               "daynight:night" }
 //       run     -> "started" | "restarted" | "busy" | "unavailable"
 //       settle  -> same, run only after the pipeline is quiet
-//       daynight -> "booked" | "manual": the core has switched day/night
-//                  (set_night_mode); the plugin books a pass for when
+//       daynight:day, daynight:night -> "booked" | "manual": the core's
+//                  night mode has switched, and which way (set_night_mode;
+//                  not a reload re-asserting the mode it was in). An
+//                  actuator whose IR-cut filter follows night mode
+//                  (Actuator.ircut_follows_night) is sent the matching
+//                  day/night verb, and the plugin books a focus pass for when
 //                  exposure has settled, or does not ("manual": the owner set
 //                  focusMode manual). Sent and not awaited: a plugin that
 //                  predates it answers NULL and the core carries on.

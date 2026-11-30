@@ -984,6 +984,31 @@ bool motion_preset(enum PtzPresetOp op, int n) {
     return true;
 }
 
+bool motion_follow_night(bool night) {
+    const enum PtzVerb v = night ? PTZ_NIGHT : PTZ_DAY;
+    motion_ready();
+    pthread_mutex_lock(&mo_mu);
+    bool any = false;
+    const Actuator *const which[] = {
+        mo_open ? mo_act : NULL,
+        mo_head_open ? mo_head : NULL,
+    };
+    for (size_t i = 0; i < sizeof which / sizeof which[0]; i++) {
+        const Actuator *a = which[i];
+        if (!a || !a->ircut_follows_night || !a->has || !a->has(v)) {
+            continue;
+        }
+        if (a->emit(v, 0)) {
+            any = true;
+        } else {
+            log_w("ptz: %s did not take the %s pulse for night mode", a->name,
+                  night ? "night" : "day");
+        }
+    }
+    pthread_mutex_unlock(&mo_mu);
+    return any;
+}
+
 bool motion_halt(void) {
     motion_ready();
     af_preempt();

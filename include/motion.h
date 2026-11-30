@@ -127,6 +127,13 @@ bool motion_position(double *pan, double *tilt, bool *pan_known, bool *tilt_know
 // Stop now. Always reaches the wire.
 bool motion_halt(void);
 
+// The core's night mode switched (night true) or back: pulse PTZ_NIGHT or
+// PTZ_DAY on every open actuator, lens or head, that declares its IR-cut
+// follows night mode and carries the verb. A one-shot verb, so no move is
+// started and nothing in flight is stopped. True when at least one took it;
+// false where none declares it, or none is open.
+bool motion_follow_night(bool night);
+
 // The vendor lens-wakeup sequence, where the protocol has one: the wake blob,
 // then the two presets and the ICR exercise the Pelco-D lens tool performed.
 // Runs on the caller's thread and takes a few seconds. Returns false if the

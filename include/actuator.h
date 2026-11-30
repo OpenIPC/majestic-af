@@ -153,6 +153,13 @@ typedef struct Actuator {
     // own whatever ptz.focusMode says, so the two never fight over the lens. An
     // explicit /autofocus request still runs one.
     bool own_focus;
+    // True when this actuator's day/night verbs move the camera's IR-cut
+    // filter -- a coil behind a motor chip rather than on SoC pins the core
+    // drives itself. The core's automatic night mode then pulses it at every
+    // switch (motion_follow_night). False on a lens whose day/night verbs are
+    // aux commands to its own MCU (the Pelco lenses): those keep getting them
+    // only when an operator asks.
+    bool ircut_follows_night;
     // End every zoom-out with a short zoom-in: carry the zoom-out on this long past the stop,
     // then zoom in for as long. A lens MCU that sets focus from its own zoom count leaves it
     // well off after a zoom-out, the zoom gear's slack putting the lens short of that count;

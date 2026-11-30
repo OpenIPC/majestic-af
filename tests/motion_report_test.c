@@ -111,7 +111,13 @@ static bool head_emit(enum PtzVerb v, int speed) {
     head_speed = speed;
     return true;
 }
-static bool head_has(enum PtzVerb v) { return v == PTZ_STOP || ptz_verb_is_pantilt(v); }
+static bool head_ircut = false;   /* the head's chip also drives the IR-cut coil */
+static bool head_has(enum PtzVerb v) {
+    if (head_ircut && (v == PTZ_DAY || v == PTZ_NIGHT)) {
+        return true;
+    }
+    return v == PTZ_STOP || ptz_verb_is_pantilt(v);
+}
 static const char *head_proto(void) { return "pelco-d"; }
 static bool head_line(char *port, size_t n, int *baud, int *addr) {
     snprintf(port, n, "/dev/ttyAMA1");
@@ -636,6 +642,8 @@ static void start_with_head(bool lens_reports) {
 
 static void stop_with_head(void) {
     head_stop_fails = false;
+    head_ircut = false;
+    head.ircut_follows_night = false;
     stop();
     use_head = false;
     head_opens = true;
@@ -1043,6 +1051,67 @@ TEST a_manual_move_preempts_an_in_flight_pulse(void) {
     PASS();
 }
 
+// ---- the IR-cut filter following night mode -------------------------------
+
+// A lens whose day/night verbs are aux commands to its own MCU -- every lens
+// backend there is -- is not sent them at a night-mode switch: only a motor
+// that declares its filter follows night mode is.
+TEST night_mode_leaves_a_lens_that_does_not_declare_it_alone(void) {
+    start(false);   /* the fake lens carries every verb, day and night too */
+    ASSERT_FALSE(motion_follow_night(true));
+    ASSERT_FALSE(motion_follow_night(false));
+    ASSERT_EQ(0, ev_n);
+    stop();
+    PASS();
+}
+
+TEST night_mode_pulses_the_filter_where_the_lens_declares_it(void) {
+    start(false);
+    fake.ircut_follows_night = true;
+    ASSERT(motion_follow_night(true));
+    ASSERT(motion_follow_night(false));
+    ASSERT_EQ(2, ev_n);
+    ASSERT(event(0, 'L', PTZ_NIGHT));
+    ASSERT(event(1, 'L', PTZ_DAY));
+    fake.ircut_follows_night = false;
+    stop();
+    PASS();
+}
+
+// The E340's filter coil is on the pan/tilt head's chip: the pulse goes to
+// the head, the lens gets nothing, and a pan in progress is not stopped.
+TEST night_mode_pulses_the_heads_filter_and_stops_nothing(void) {
+    start_with_head(false);
+    head_ircut = true;
+    head.ircut_follows_night = true;
+    ASSERT(motion_move(PTZ_LEFT, 1000));
+    ASSERT(event(0, 'H', PTZ_LEFT));
+    ASSERT(motion_follow_night(true));
+    ASSERT_EQ(2, ev_n);
+    ASSERT(event(1, 'H', PTZ_NIGHT));
+    ASSERT(motion_halt());
+    ASSERT(motion_follow_night(false));
+    ASSERT(event(ev_n - 1, 'H', PTZ_DAY));
+    for (int i = 0; i < ev_n; i++) {
+        ASSERT(ev[i].who != 'L' || (ev[i].v != PTZ_DAY && ev[i].v != PTZ_NIGHT));
+    }
+    stop_with_head();
+    PASS();
+}
+
+// A head that declares the flag but has not opened takes no pulse.
+TEST night_mode_skips_a_head_that_is_not_open(void) {
+    use_head = true;
+    head_opens = false;
+    head_ircut = true;
+    head.ircut_follows_night = true;
+    start(false);
+    ASSERT_FALSE(motion_follow_night(true));
+    ASSERT_EQ(0, ev_n);
+    stop_with_head();
+    PASS();
+}
+
 SUITE(motion_report_suite) {
     RUN_TEST(a_move_is_reported_once_and_its_deadline_ends_it);
     RUN_TEST(a_stop_ends_it_and_a_new_axis_is_one_move);
@@ -1087,6 +1156,10 @@ SUITE(motion_report_suite) {
     RUN_TEST(presets_are_offered_only_where_they_exist);
     RUN_TEST(the_head_moving_stops_a_focus_drive_first);
     RUN_TEST(a_booked_pass_waits_out_a_go_to);
+    RUN_TEST(night_mode_leaves_a_lens_that_does_not_declare_it_alone);
+    RUN_TEST(night_mode_pulses_the_filter_where_the_lens_declares_it);
+    RUN_TEST(night_mode_pulses_the_heads_filter_and_stops_nothing);
+    RUN_TEST(night_mode_skips_a_head_that_is_not_open);
 }
 
 GREATEST_MAIN_DEFS();

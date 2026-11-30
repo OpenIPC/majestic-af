@@ -138,6 +138,15 @@ A Pelco-D pan/tilt head's own stored positions are reachable through the
 none) bounds N, and a go-to holds the head for `ptz.presetMs` (default 4000 ms)
 while it travels, ending without a stop so the head is not halted short.
 
+An IR-cut filter whose coil sits behind a motor chip, rather than on SoC pins
+the core drives itself, follows majestic's night mode where its backend sets
+`ircut_follows_night` (`include/actuator.h`). At each switch the core sends
+`daynight:day` or `daynight:night`, and the plugin pulses that verb on the lens
+or the head that declares it before it books the refocus. No backend here
+declares it yet. The Pelco lenses' `day`/`night` are aux commands to the lens
+MCU and are sent only when an operator asks. Night mode acts only when it
+switches, so an operator's `/ptz?move=day` holds until the next switch.
+
 `ptz.panInvert` / `ptz.tiltInvert` turn the pan/tilt motors the other way, for
 a head mounted so that every arrow moves it backwards even with the picture set
 upright (the core turns each direction by the picture's mirror and flip, which

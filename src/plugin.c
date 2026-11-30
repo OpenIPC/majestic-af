@@ -117,7 +117,11 @@ const char *af_plugin_call(const char *cmd, const char *val) {
             int r = af_cancel_pass();
             return r == 0 ? "cancelled" : r == 1 ? "idle" : "unavailable";
         }
-        if (!strcmp(val, "daynight")) {       // the core's day/night switch (af_book_daynight)
+        // The core's night mode switched, and which way: the filter follows on
+        // an actuator that drives it (motion_follow_night), and the lens refocuses
+        // in the new light (af_book_daynight).
+        if (!strcmp(val, "daynight:day") || !strcmp(val, "daynight:night")) {
+            motion_follow_night(!strcmp(val, "daynight:night"));
             return af_book_daynight();
         }
         return NULL;
