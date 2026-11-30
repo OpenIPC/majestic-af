@@ -156,7 +156,9 @@ typedef struct Actuator {
     // True when this actuator's day/night verbs move the camera's IR-cut
     // filter -- a coil behind a motor chip rather than on SoC pins the core
     // drives itself. The core's automatic night mode then pulses it at every
-    // switch (motion_follow_night). False on a lens whose day/night verbs are
+    // switch (motion_follow_night). On a head (ptz.head) it is also what
+    // routes day/night to the head at all, operator verbs included: without
+    // it they stay with the lens. False on a lens whose day/night verbs are
     // aux commands to its own MCU (the Pelco lenses): those keep getting them
     // only when an operator asks.
     bool ircut_follows_night;

@@ -141,9 +141,11 @@ while it travels, ending without a stop so the head is not halted short.
 An IR-cut filter whose coil sits behind a motor chip, rather than on SoC pins
 the core drives itself, follows majestic's night mode where its backend sets
 `ircut_follows_night` (`include/actuator.h`). At each switch the core sends
-`daynight:day` or `daynight:night`, and the plugin pulses that verb on the lens
-or the head that declares it before it books the refocus. No backend here
-declares it yet. The Pelco lenses' `day`/`night` are aux commands to the lens
+`daynight:day` or `daynight:night`, and the plugin pulses that verb on the motor
+that carries day/night, if it declares it, before it books the refocus. A head
+that declares it carries day/night itself, operator verbs included; otherwise
+they stay with the lens. Only a motor already open is pulsed, so a switch never
+opens a port. No backend here declares it yet. The Pelco lenses' `day`/`night` are aux commands to the lens
 MCU and are sent only when an operator asks. Night mode acts only when it
 switches, so an operator's `/ptz?move=day` holds until the next switch.
 

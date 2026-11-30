@@ -129,10 +129,21 @@ int motion_default_ms(void) {
     return ms;
 }
 
-// Which actuator carries v: the head for pan/tilt when there is one (nobody
-// while it is not open), the lens for everything else. Under mo_mu.
+// Does the head carry v? Pan/tilt always. day/night only where the head
+// declares that its verbs move the camera's IR-cut filter (the E340's
+// MS32006): otherwise they are a lens MCU's ICR and stay with the lens.
+static bool head_carries(const Actuator *head, enum PtzVerb v) {
+    if (ptz_verb_is_pantilt(v)) {
+        return true;
+    }
+    return (v == PTZ_DAY || v == PTZ_NIGHT) && head->ircut_follows_night;
+}
+
+// Which actuator carries v: the head for what head_carries() gives it when
+// there is one (nobody while it is not open), the lens for everything else.
+// Under mo_mu.
 static const Actuator *owner(enum PtzVerb v) {
-    if (mo_head && ptz_verb_is_pantilt(v)) {
+    if (mo_head && head_carries(mo_head, v)) {
         return mo_head_open ? mo_head : NULL;
     }
     return mo_act;
@@ -986,27 +997,20 @@ bool motion_preset(enum PtzPresetOp op, int n) {
 
 bool motion_follow_night(bool night) {
     const enum PtzVerb v = night ? PTZ_NIGHT : PTZ_DAY;
-    motion_ready();
+    // Only a motor already open: a night-mode switch is no reason to open a
+    // port, least of all with ptz.enabled off, when the engine left it shut.
     pthread_mutex_lock(&mo_mu);
-    bool any = false;
-    const Actuator *const which[] = {
-        mo_open ? mo_act : NULL,
-        mo_head_open ? mo_head : NULL,
-    };
-    for (size_t i = 0; i < sizeof which / sizeof which[0]; i++) {
-        const Actuator *a = which[i];
-        if (!a || !a->ircut_follows_night || !a->has || !a->has(v)) {
-            continue;
-        }
-        if (a->emit(v, 0)) {
-            any = true;
-        } else {
+    const Actuator *a = mo_open ? owner(v) : NULL;
+    bool ok = false;
+    if (a && a->ircut_follows_night && a->has && a->has(v)) {
+        ok = a->emit(v, 0);
+        if (!ok) {
             log_w("ptz: %s did not take the %s pulse for night mode", a->name,
                   night ? "night" : "day");
         }
     }
     pthread_mutex_unlock(&mo_mu);
-    return any;
+    return ok;
 }
 
 bool motion_halt(void) {
@@ -1215,7 +1219,7 @@ const char *motion_describe(char *buf, size_t n) {
     for (int v = 0; v < PTZ_VERB_COUNT; v++) {
         // Closed, the lens names what it would carry, as before; so does the head.
         const Actuator *o = open_ ? owner((enum PtzVerb)v)
-                            : head && ptz_verb_is_pantilt((enum PtzVerb)v) ? head : a;
+                            : head && head_carries(head, (enum PtzVerb)v) ? head : a;
         has[v] = o && o->has((enum PtzVerb)v);
     }
     pthread_mutex_unlock(&mo_mu);

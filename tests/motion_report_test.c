@@ -1112,6 +1112,38 @@ TEST night_mode_skips_a_head_that_is_not_open(void) {
     PASS();
 }
 
+// A head that declares it carries day/night for the operator too: the
+// filter has one owner, whichever way it is asked to move.
+TEST an_operators_day_goes_to_a_head_that_owns_the_filter(void) {
+    start_with_head(false);
+    head_ircut = true;
+    head.ircut_follows_night = true;
+    ASSERT(motion_move(PTZ_DAY, 200));
+    ASSERT(event(0, 'H', PTZ_DAY));
+    stop_with_head();
+
+    /* Without the declaration, day/night are the lens's ICR as before. */
+    start_with_head(false);
+    head_ircut = true;
+    ASSERT(motion_move(PTZ_NIGHT, 200));
+    ASSERT(event(0, 'L', PTZ_NIGHT));
+    stop_with_head();
+    PASS();
+}
+
+// A night-mode switch never opens a port: with the motor shut (ptz.enabled
+// off leaves it so), nothing is pulsed and nothing is opened.
+TEST night_mode_opens_nothing(void) {
+    ev_n = 0;
+    fake.ircut_follows_night = true;
+    ASSERT_FALSE(motion_is_open());
+    ASSERT_FALSE(motion_follow_night(true));
+    ASSERT_FALSE(motion_is_open());
+    ASSERT_EQ(0, ev_n);
+    fake.ircut_follows_night = false;
+    PASS();
+}
+
 SUITE(motion_report_suite) {
     RUN_TEST(a_move_is_reported_once_and_its_deadline_ends_it);
     RUN_TEST(a_stop_ends_it_and_a_new_axis_is_one_move);
@@ -1160,6 +1192,8 @@ SUITE(motion_report_suite) {
     RUN_TEST(night_mode_pulses_the_filter_where_the_lens_declares_it);
     RUN_TEST(night_mode_pulses_the_heads_filter_and_stops_nothing);
     RUN_TEST(night_mode_skips_a_head_that_is_not_open);
+    RUN_TEST(an_operators_day_goes_to_a_head_that_owns_the_filter);
+    RUN_TEST(night_mode_opens_nothing);
 }
 
 GREATEST_MAIN_DEFS();

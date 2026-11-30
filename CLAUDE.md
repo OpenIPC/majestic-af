@@ -217,7 +217,10 @@ whatever the head: `fd()` (so the magnification reader and the wake retry never
 read or write the base's tty), the wake, `derives_mag`/`seed_mag`, the zoom
 settle/late/bounce, the focus ops and the engine's drive (`emit_lens_locked`). The
 speeds, counted steps and `frame=` on the capability line are the head's, since
-they describe pan/tilt. day/night stay with the lens: they are a lens MCU's ICR.
+they describe pan/tilt. day/night stay with the lens -- they are a lens MCU's ICR --
+except on a head that declares `ircut_follows_night`, whose chip drives the
+camera's filter coil (the Reolink E340's MS32006): there they are the head's, an
+operator's `/ptz?move=day` and night mode's pulse (`motion_follow_night`) alike.
 
 The arbitration is unchanged -- one verb on the wire at a time across both motors.
 A verb arriving while the other motor runs stops it first (`stop_other_locked`),

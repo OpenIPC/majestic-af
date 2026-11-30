@@ -128,10 +128,11 @@ bool motion_position(double *pan, double *tilt, bool *pan_known, bool *tilt_know
 bool motion_halt(void);
 
 // The core's night mode switched (night true) or back: pulse PTZ_NIGHT or
-// PTZ_DAY on every open actuator, lens or head, that declares its IR-cut
-// follows night mode and carries the verb. A one-shot verb, so no move is
-// started and nothing in flight is stopped. True when at least one took it;
-// false where none declares it, or none is open.
+// PTZ_DAY on the actuator that carries day/night -- the head where it
+// declares ircut_follows_night, else the lens -- if that one declares its
+// IR-cut follows night mode. Only a motor already open: this never opens a
+// port. A one-shot verb, so no move is started and nothing in flight is
+// stopped. True when it took the pulse.
 bool motion_follow_night(bool night);
 
 // The vendor lens-wakeup sequence, where the protocol has one: the wake blob,
