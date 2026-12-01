@@ -237,11 +237,14 @@ static void save_pos(void) {
 }
 
 // The saved position goes when the head starts to move and comes back when
-// it stops, so a majestic killed mid-move leaves no file to trust.
+// it stops, so a majestic killed mid-move leaves no file to trust. It comes
+// back whatever the move did: the axis that did not move is still known, and
+// so is one whose segment the chip never ran.
 static void forget_saved_pos(void) {
     if (s_pos_saved) {
         unlink(s_cfg.pos_file);
         s_pos_saved = false;
+        s_dirty = true;
     }
 }
 

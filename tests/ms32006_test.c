@@ -582,6 +582,30 @@ TEST no_position_without_a_reference(void) {
     PASS();
 }
 
+// The saved file comes back when the head stops, whatever moved: a move on an
+// axis the file did not vouch for keeps the other axis, and a move the chip
+// never ran keeps both.
+TEST the_saved_position_survives_a_move_that_counts_nothing(void) {
+    setup(TRAVEL, "-1 620\n");
+    ASSERT(open_idle());
+    ASSERT(ACT.move_steps(PTZ_LEFT, 100, 0));
+    wait_idle();
+    int pan = 0, tilt = 0;
+    ASSERT(read_pos(&pan, &tilt));
+    ASSERT_EQ(-1, pan);
+    ASSERT_EQ(620, tilt);
+    setup(TRAVEL, "3680 620\n");
+    ASSERT(open_idle());
+    fake_clock(false);
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 100, 0));
+    wait_idle();
+    ASSERT_EQ(0, fake_runs());
+    ASSERT(read_pos(&pan, &tilt));
+    ASSERT_EQ(3680, pan);
+    ASSERT_EQ(620, tilt);
+    PASS();
+}
+
 // calibrate=1 with nothing saved: each axis seeks its stop at 0 once, with one
 // bounded run past the travel, then goes to the middle.
 TEST calibrating_when_the_board_asks(void) {
@@ -840,6 +864,7 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(counts_on_both_axes_run_in_turn);
     RUN_TEST(moves_are_clamped_at_the_stops);
     RUN_TEST(no_position_without_a_reference);
+    RUN_TEST(the_saved_position_survives_a_move_that_counts_nothing);
     RUN_TEST(calibrating_when_the_board_asks);
     RUN_TEST(calibrating_only_what_was_not_saved);
     RUN_TEST(day_and_night_pulse_the_coil);
