@@ -1350,6 +1350,15 @@ const char *motion_describe(char *buf, size_t n) {
         size_t used_ = strlen(buf);
         snprintf(buf + used_, n > used_ ? n - used_ : 0, " calibrating=1");
     }
+    // Night mode moves the IR-cut filter through a motor that declares it
+    // (ircut_follows_night) and carries day/night. A page that looks for the
+    // filter only on nightMode.irCutPin1 would otherwise call it unconnected.
+    const Actuator *irc = head && head->ircut_follows_night ? head
+                        : a && a->ircut_follows_night ? a : NULL;
+    if (irc && irc->has && irc->has(PTZ_NIGHT) && irc->has(PTZ_DAY)) {
+        size_t used_ = strlen(buf);
+        snprintf(buf + used_, n > used_ ? n - used_ : 0, " ircut=night");
+    }
     if (head) {
         // Last, so every token a core already reads stays where it was.
         const char *hname = head->proto_name ? head->proto_name() : head->name;
