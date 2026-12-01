@@ -158,6 +158,19 @@ if(NOT CMAKE_CROSSCOMPILING)
     target_link_libraries(ms32006_test PRIVATE pthread)
     add_test(NAME ms32006 COMMAND ms32006_test)
 
+    # The MS41908 backend: its board file and the backend itself with its
+    # stepping thread, against a register model of the lens chip on a clock of
+    # its own (tests/ms41908_fake.c).
+    add_executable(ms41908_test
+        tests/ms41908_main.c tests/ms41908_test.c tests/ms41908_fake.c
+        src/act_ms41908.c src/ms41908_calc.c)
+    target_include_directories(ms41908_test PRIVATE include tests)
+    target_compile_definitions(ms41908_test PRIVATE FILE_BASENAME="ms41908"
+        MS_CONF_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-ms41908.conf"
+        MS_LENS_STATE="${CMAKE_CURRENT_BINARY_DIR}/test-ms41908.lens")
+    target_link_libraries(ms41908_test PRIVATE pthread)
+    add_test(NAME ms41908 COMMAND ms41908_test)
+
     # The settings description the core declares (cmd "schema"). Pure, so it
     # runs with a list of its own, and with the real one from actuator.c
     # against the core's size limit (the backends stubbed by the test).

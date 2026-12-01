@@ -69,13 +69,15 @@ typedef struct MsLens {
     int focus_max;       // focus microsteps end to end
     float mag_max;       // magnification at the tele end (mag MS_MAG_MIN at wide)
     bool zoom_reversed;  // the home stop (pos 0) is WIDE, not TELE
+    bool focus_reversed; // the home stop (pos 0) is FAR, not NEAR
 } MsLens;
 
 // LENS_LH13_FHD_X16.
-#define MS_LENS_DEFAULT ((MsLens){MS_ZOOM_MAX, MS_FOCUS_MAX, MS_MAG_MAX, false})
+#define MS_LENS_DEFAULT ((MsLens){MS_ZOOM_MAX, MS_FOCUS_MAX, MS_MAG_MAX, false, false})
 
 // verb -> axis + direction, on `l`: TELE drives toward the home stop on the
-// default lens, away from it on a reversed one.
+// default lens, away from it on a reversed one, and NEAR toward it unless the
+// focus is reversed.
 bool ms_lens_verb_axis(const MsLens *l, enum PtzVerb v, bool *is_zoom, int *dir);
 // Zoom step position (0..l->zoom_max) <-> magnification (MS_MAG_MIN..l->mag_max).
 float ms_lens_zoom_mag(const MsLens *l, int zoom_pos);
@@ -138,5 +140,92 @@ float ms_zoom_mag(int zoom_pos);
 
 // Inverse of ms_zoom_mag(): magnification -> step position, clamped to the ends.
 int ms_zoom_pos_for_mag(float mag);
+
+// ---- the board ---------------------------------------------------------------
+//
+// Where the chip sits and how the lens is wired to it, read from MS_CONF_PATH. A
+// board that ships no file is the Hi3516A board the backend was written for, and
+// gets exactly what it always got. A figure the file leaves out comes from the
+// ptz.lens* settings, and failing those from the default lens.
+#ifndef MS_CONF_PATH
+#define MS_CONF_PATH "/etc/ms41908.conf"
+#endif
+
+enum { MS_ZOOM = 0, MS_FOCUS = 1, MS_AXES = 2 };
+
+// PSUMxx, the burst length field of the motor registers.
+#define MS_PSUM_MAX 255
+// The points a tracking table may have.
+#define MS_TRACK_MAX 32
+
+typedef struct MsBoard {
+    char spidev[64];
+    int spi_mode;      // clock polarity and phase, 0..3; LSB first and CS high always
+    int spi_hz;
+    // The Hi3516A pads, clock, chip-enable GPIO, VD_FZ GPIO and done interrupt,
+    // all reached through /dev/mem. Without it the SPI controller selects the
+    // chip itself and VD_FZ is the sysfs GPIO strobe_gpio.
+    bool hisilicon;
+    int strobe_gpio;   // -1: none
+    // Per axis (MS_ZOOM, MS_FOCUS): PSUM units per counted step, and whether the
+    // direction bit is inverted (set moves the axis toward its home stop).
+    int units[MS_AXES];
+    bool reverse[MS_AXES];
+    // Lens figures, -1 (0 for zoom_mag) where the file says nothing.
+    int travel[MS_AXES];
+    int zoom_home_wide;
+    int focus_home_far;
+    float zoom_mag;
+    int swap;
+    int home;
+    // How close a move may take an axis to its home stop (MS_STOP_CLEAR).
+    int stop_clear;
+    // Hold every move until the focus statistic reads, for a chip whose steps
+    // need the sensor running.
+    bool wait_stream;
+    // Whether the engine books an autofocus pass after a zoom.
+    bool autofocus;
+    // Focus position for zoom positions, both in steps from their home stops,
+    // zoom ascending. Empty: no tracking.
+    int track_n;
+    int track_zoom[MS_TRACK_MAX];
+    int track_focus[MS_TRACK_MAX];
+} MsBoard;
+
+void ms_board_defaults(MsBoard *b);
+// Apply one `key=value` line. Blank lines and `#` comments change nothing.
+// Returns false for anything else that cannot be applied, leaving the board as
+// it was.
+bool ms_board_line(MsBoard *b, const char *line);
+
+// The steps of one burst on an axis of `units` PSUM units per step: at most
+// MS_STEP_BURST, and no more than the PSUM field holds.
+int ms_burst_steps(int units);
+
+// The focus position the tracking table gives for zoom position `zoom`, by
+// straight lines between its points and flat past its ends; -1 with no table.
+int ms_track_focus(const MsBoard *b, int zoom);
+
+// ---- the bus seam ------------------------------------------------------------
+//
+// The chip is reached through these and nothing else, the clock included, so the
+// test can put a register model in place of the bus and run the stepping thread
+// on that model's time. Channels: 0 is AB (registers 0x22..0x25), 1 is CD.
+typedef struct MsIo {
+    bool (*open)(const MsBoard *b);
+    void (*close)(void);
+    bool (*xfer)(const unsigned char tx[3], unsigned char rx[3]);   // one register
+    void (*strobe)(void);                                           // one VD_FZ pulse
+    // Optional, for a board whose chip signals the end of a burst: clear the
+    // channel's done flag before a pulse, and wait up to `us` for it after.
+    void (*done_clear)(int ch);
+    bool (*done_wait)(int ch, long us);
+    long long (*now_us)(void);   // monotonic
+    void (*sleep_us)(long us);
+} MsIo;
+
+// Put `io` in place of the bus the board names; NULL puts that back. Only while
+// closed.
+void ms41908_set_io(const MsIo *io);
 
 #endif

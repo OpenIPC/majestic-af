@@ -5,7 +5,9 @@
 
 #include "act_ms41908.h"
 
+#include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 bool ms_verb_axis(enum PtzVerb v, bool *is_zoom, int *dir) {
@@ -16,9 +18,10 @@ bool ms_verb_axis(enum PtzVerb v, bool *is_zoom, int *dir) {
 bool ms_lens_verb_axis(const MsLens *l, enum PtzVerb v, bool *is_zoom, int *dir) {
     // A reversed lens has its WIDE end at the home stop: the zoom verbs swap.
     int tele = l->zoom_reversed ? +1 : -1;
+    int near = l->focus_reversed ? +1 : -1;
     switch (v) {
-    case PTZ_NEAR: *is_zoom = false; *dir = -1; return true;
-    case PTZ_FAR:  *is_zoom = false; *dir = +1; return true;
+    case PTZ_NEAR: *is_zoom = false; *dir = near; return true;
+    case PTZ_FAR:  *is_zoom = false; *dir = -near; return true;
     // Zoom direction is set by the lens's mechanics, verified on hardware by
     // photographing both stops: driving the motor toward its home stop (dir < 0)
     // narrows the field of view -- that stop is TELE (fully zoomed IN), not wide.
@@ -128,4 +131,184 @@ int ms_lens_zoom_pos_for_mag(const MsLens *l, float mag) {
     float f = (l->mag_max - mag) / (l->mag_max - MS_MAG_MIN);   // from the TELE end
     if (l->zoom_reversed) f = 1.0f - f;
     return (int)(f * l->zoom_max + 0.5f);
+}
+
+// ---- the board -----------------------------------------------------------------
+
+void ms_board_defaults(MsBoard *b) {
+    memset(b, 0, sizeof *b);
+    snprintf(b->spidev, sizeof b->spidev, "/dev/spidev1.0");
+    b->spi_mode = 0;
+    b->spi_hz = 5000000;
+    b->hisilicon = true;
+    b->strobe_gpio = -1;
+    // libxmaf writes four PSUM units per step.
+    b->units[MS_ZOOM] = b->units[MS_FOCUS] = 4;
+    b->travel[MS_ZOOM] = b->travel[MS_FOCUS] = -1;
+    b->zoom_home_wide = -1;
+    b->focus_home_far = -1;
+    b->swap = -1;
+    b->home = -1;
+    b->stop_clear = MS_STOP_CLEAR;
+    b->wait_stream = true;
+    b->autofocus = true;
+}
+
+static bool board_int(const char *s, long lo, long hi, long *out) {
+    char *end;
+    bool hex = s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
+    long v = strtol(s, &end, hex ? 16 : 10);
+    while (*end && isspace((unsigned char)*end)) end++;
+    if (end == s || *end || v < lo || v > hi) return false;
+    *out = v;
+    return true;
+}
+
+static int board_word(const char *s, const char *zero, const char *one) {
+    size_t n = strlen(s);
+    while (n && isspace((unsigned char)s[n - 1])) n--;
+    if (n == strlen(zero) && !strncmp(s, zero, n)) return 0;
+    if (n == strlen(one) && !strncmp(s, one, n)) return 1;
+    return -1;
+}
+
+// "zoom:focus,zoom:focus,...", zoom strictly ascending.
+static bool board_track(MsBoard *b, const char *s) {
+    int n = 0, z[MS_TRACK_MAX], f[MS_TRACK_MAX];
+    while (*s) {
+        char *end;
+        while (isspace((unsigned char)*s)) s++;
+        if (!*s) break;
+        if (n == MS_TRACK_MAX) return false;
+        long zv = strtol(s, &end, 10);
+        if (end == s || *end != ':') return false;
+        s = end + 1;
+        long fv = strtol(s, &end, 10);
+        if (end == s || zv < 0 || zv > 20000 || fv < 0 || fv > 20000) return false;
+        if (n && zv <= z[n - 1]) return false;
+        z[n] = (int)zv;
+        f[n] = (int)fv;
+        n++;
+        s = end;
+        while (isspace((unsigned char)*s)) s++;
+        if (*s == ',') s++;
+        else if (*s) return false;
+    }
+    if (n < 1) return false;
+    b->track_n = n;
+    memcpy(b->track_zoom, z, sizeof z[0] * n);
+    memcpy(b->track_focus, f, sizeof f[0] * n);
+    return true;
+}
+
+bool ms_board_line(MsBoard *b, const char *line) {
+    while (*line && isspace((unsigned char)*line)) line++;
+    if (!*line || *line == '#') return true;
+    const char *eq = strchr(line, '=');
+    if (!eq) return false;
+    size_t klen = (size_t)(eq - line);
+    while (klen && isspace((unsigned char)line[klen - 1])) klen--;
+    const char *val = eq + 1;
+    while (*val && isspace((unsigned char)*val)) val++;
+#define KEY(k) (klen == sizeof k - 1 && !strncmp(line, k, klen))
+
+    if (KEY("spidev")) {
+        size_t n = strlen(val);
+        while (n && isspace((unsigned char)val[n - 1])) n--;
+        if (n < 2 || n >= sizeof b->spidev || val[0] != '/') return false;
+        memcpy(b->spidev, val, n);
+        b->spidev[n] = 0;
+        return true;
+    }
+    if (KEY("zoom_home")) {
+        int w = board_word(val, "tele", "wide");
+        if (w < 0) return false;
+        b->zoom_home_wide = w;
+        return true;
+    }
+    if (KEY("focus_home")) {
+        int w = board_word(val, "near", "far");
+        if (w < 0) return false;
+        b->focus_home_far = w;
+        return true;
+    }
+    if (KEY("zoom_mag")) {
+        char *end;
+        float m = strtof(val, &end);
+        while (*end && isspace((unsigned char)*end)) end++;
+        if (end == val || *end || !(m > MS_MAG_MIN) || m > 60.0f) return false;
+        b->zoom_mag = m;
+        return true;
+    }
+    if (KEY("track")) return board_track(b, val);
+
+    // The travel range is the one ptz.lensZoomSteps / lensFocusSteps take.
+    static const struct {
+        const char *key;
+        long lo, hi;
+    } keys[] = {
+        {"spi_mode", 0, 3},
+        {"spi_hz", 100000, 50000000},
+        {"hisilicon", 0, 1},
+        {"strobe_gpio", 0, 4095},
+        {"zoom_units", 1, MS_PSUM_MAX},
+        {"focus_units", 1, MS_PSUM_MAX},
+        {"zoom_reverse", 0, 1},
+        {"focus_reverse", 0, 1},
+        {"zoom_travel", 200, 20000},
+        {"focus_travel", 200, 20000},
+        {"swap", 0, 1},
+        {"home", 0, 1},
+        {"stop_clear", 0, 1000},
+        {"wait_stream", 0, 1},
+        {"autofocus", 0, 1},
+    };
+#undef KEY
+    for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
+        if (strlen(keys[i].key) != klen || strncmp(keys[i].key, line, klen)) continue;
+        long v;
+        if (!board_int(val, keys[i].lo, keys[i].hi, &v)) return false;
+        switch (i) {
+        case 0: b->spi_mode = (int)v; break;
+        case 1: b->spi_hz = (int)v; break;
+        case 2: b->hisilicon = v != 0; break;
+        case 3: b->strobe_gpio = (int)v; break;
+        case 4: b->units[MS_ZOOM] = (int)v; break;
+        case 5: b->units[MS_FOCUS] = (int)v; break;
+        case 6: b->reverse[MS_ZOOM] = v != 0; break;
+        case 7: b->reverse[MS_FOCUS] = v != 0; break;
+        case 8: b->travel[MS_ZOOM] = (int)v; break;
+        case 9: b->travel[MS_FOCUS] = (int)v; break;
+        case 10: b->swap = (int)v; break;
+        case 11: b->home = (int)v; break;
+        case 12: b->stop_clear = (int)v; break;
+        case 13: b->wait_stream = v != 0; break;
+        case 14: b->autofocus = v != 0; break;
+        }
+        return true;
+    }
+    return false;
+}
+
+int ms_burst_steps(int units) {
+    if (units < 1) units = 1;
+    int most = MS_PSUM_MAX / units;
+    if (most < 1) most = 1;
+    return most < MS_STEP_BURST ? most : MS_STEP_BURST;
+}
+
+int ms_track_focus(const MsBoard *b, int zoom) {
+    int n = b->track_n;
+    if (n < 1) return -1;
+    if (zoom <= b->track_zoom[0]) return b->track_focus[0];
+    if (zoom >= b->track_zoom[n - 1]) return b->track_focus[n - 1];
+    int i = 1;
+    while (b->track_zoom[i] < zoom) i++;
+    int z0 = b->track_zoom[i - 1], z1 = b->track_zoom[i];
+    int f0 = b->track_focus[i - 1], f1 = b->track_focus[i];
+    // Rounded to the nearer step, either way the curve slopes.
+    long num = (long)(f1 - f0) * (zoom - z0);
+    long den = z1 - z0;
+    long q = num >= 0 ? (num + den / 2) / den : -((-num + den / 2) / den);
+    return f0 + (int)q;
 }

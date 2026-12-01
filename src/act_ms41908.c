@@ -25,6 +25,12 @@
 //
 // The motor only STEPS while the ISP pipeline is producing VD timing, so majestic
 // must be streaming for motion — SPI register access (init) needs no streamer.
+//
+// Another board says how it differs in MS_CONF_PATH (ms_board_line): its spidev,
+// whether the Hi3516A registers above exist, the GPIO that carries VD_FZ, each
+// motor's gear ratio and wiring, and the lens figures. A lens with no focus
+// statistic to search can carry a zoom-to-focus table, along which focus follows
+// every zoom.
 
 #include "act_ms41908.h"
 #include "actuator.h"
@@ -62,9 +68,11 @@ void af_zoom_report(float mag);
 
 // ---- device / register map (from the ms41908-lens tool) --------------------
 
-#define MS_SPIDEV "/dev/spidev1.0"
-#define MS_SPI_MODE (SPI_LSB_FIRST | SPI_CS_HIGH) /* 0x0C, matches libxmaf */
-#define MS_SPI_HZ 5000000
+#define MS_SPI_FLAGS (SPI_LSB_FIRST | SPI_CS_HIGH) /* 0x0C with mode 0, as libxmaf */
+
+#ifndef MS_GPIO_ROOT
+#define MS_GPIO_ROOT "/sys/class/gpio"
+#endif
 
 #define GPIO_BASE(g) (0x20140000u + (unsigned)(g) * 0x10000u)
 #define GPIO_DIR(g) (GPIO_BASE(g) + 0x400u)
@@ -83,6 +91,7 @@ void af_zoom_report(float mag);
 #define ISR_FOCUS 0
 
 #define CTRL_BASE 0x0400
+#define CTRL_DIR 0x0100
 #define REG_ZOOM 0x24
 #define REG_FOCUS 0x29
 
@@ -129,6 +138,17 @@ static float s_zoom_seed_mag = -1.0f;
 // focus on the zoom motor, for a lens wired the other way round to the chip.
 static MsLens s_lens = MS_LENS_DEFAULT;
 static bool s_swap = false;
+// The board, read from MS_CONF_PATH at open, and the bus that reaches the chip
+// (NULL while closed). A test may put its own bus in place (ms41908_set_io).
+static MsBoard s_board;
+static const MsIo *s_io = NULL;
+static const MsIo *s_test_io = NULL;
+// Zoom-to-focus tracking (MsBoard.track_*): focus is kept s_track_offset steps
+// off the table's curve. The offset is what the last focus move that was not
+// tracking left, so a focus set by hand or by a pass is kept through a zoom.
+// Until one is known (s_track_set) nothing tracks.
+static int s_track_offset = 0;
+static bool s_track_set = false;
 // Homing at open (ptz.lensHome), for a lens whose photo-interrupters read nothing
 // useful, so that no position is ever a guess: 1 = ramming zoom into its home
 // stop, 2 = ramming focus into its near stop, 3 = taking zoom back to where the
@@ -171,6 +191,7 @@ static volatile int s_req_abort = 0;
 
 static int spi_fd = -1;
 static int mem_fd = -1;
+static int strobe_fd = -1;
 
 // ---- /dev/mem MMIO (page-cached), from the tool ----------------------------
 
@@ -212,6 +233,14 @@ static volatile uint32_t *reg(uint32_t phys) {
     pages[i].base = base;
     pages[i].p = m;
     return (volatile uint32_t *)(pages[i].p + (phys & 0xFFF));
+}
+
+static void unmap_pages(void) {
+    for (int i = 0; i < MAX_PAGES && pages[i].p; i++) {
+        munmap((void *)pages[i].p, 0x1000);
+        pages[i].p = NULL;
+        pages[i].base = 0;
+    }
 }
 
 static uint32_t mmio_r(uint32_t a) { volatile uint32_t *r = reg(a); return r ? *r : 0; }
@@ -280,16 +309,39 @@ static void plsintr_init(void) {
            mmio_r(GPIO_DIR(PIF_GRP)) & ~((1u << PIF_PIN) | (1u << PIZ_PIN))); /* PIs input */
 }
 
-// ---- SPI register access (mirrors xmspi_write) -----------------------------
+// ---- the buses --------------------------------------------------------------
+//
+// The Hi3516A board reaches the chip-enable, VD_FZ and the done interrupt through
+// SoC registers mapped from /dev/mem. On a board with MsBoard.hisilicon clear the
+// SPI controller selects the chip, VD_FZ is a sysfs GPIO, and nothing signals the
+// end of a burst.
 
-static bool spi_xfer(uint8_t *tx, uint8_t *rx) {
+static bool spidev_open(const MsBoard *b) {
+    int fd = open(b->spidev, O_RDWR);
+    if (fd < 0) return false;   // motion.c owns the rate-limited retry logging
+    uint8_t mode = (uint8_t)(b->spi_mode | MS_SPI_FLAGS), bits = 8;
+    uint32_t hz = (uint32_t)b->spi_hz;
+    if (ioctl(fd, SPI_IOC_WR_MODE, &mode) < 0 ||
+        ioctl(fd, SPI_IOC_WR_BITS_PER_WORD, &bits) < 0 ||
+        ioctl(fd, SPI_IOC_WR_MAX_SPEED_HZ, &hz) < 0) {
+        log_e("ms41908: SPI config: %s", strerror(errno));
+        close(fd);
+        return false;
+    }
+    spi_fd = fd;
+    return true;
+}
+
+static void spidev_close(void) {
+    if (spi_fd >= 0) { close(spi_fd); spi_fd = -1; }
+}
+
+static bool spidev_xfer(const unsigned char tx[3], unsigned char rx[3]) {
     struct spi_ioc_transfer tr = {
         .tx_buf = (unsigned long)tx, .rx_buf = (unsigned long)rx,
-        .len = 3, .speed_hz = MS_SPI_HZ, .bits_per_word = 8,
+        .len = 3, .speed_hz = (uint32_t)s_board.spi_hz, .bits_per_word = 8,
     };
-    gpio_set(EN_GRP, EN_PIN, true);
     int rc = ioctl(spi_fd, SPI_IOC_MESSAGE(1), &tr);
-    gpio_set(EN_GRP, EN_PIN, false);
     // SPI_IOC_MESSAGE returns the byte count on success. A short or zero transfer
     // means the command did not fully reach the controller, so it is a failure:
     // returning true here would advance the software position (and publish a
@@ -301,13 +353,137 @@ static bool spi_xfer(uint8_t *tx, uint8_t *rx) {
     }
     return true;
 }
+
+static long long real_now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
+}
+
+static void real_sleep_us(long us) {
+    if (us > 0) usleep((useconds_t)us);
+}
+
+static bool hisi_xfer(const unsigned char tx[3], unsigned char rx[3]) {
+    gpio_set(EN_GRP, EN_PIN, true);
+    bool ok = spidev_xfer(tx, rx);
+    gpio_set(EN_GRP, EN_PIN, false);
+    return ok;
+}
+
+static void hisi_close(void) {
+    unmap_pages();
+    if (mem_fd >= 0) { close(mem_fd); mem_fd = -1; }
+    spidev_close();
+}
+
+static bool hisi_open(const MsBoard *b) {
+    if (!spidev_open(b)) return false;
+    mem_fd = open("/dev/mem", O_RDWR | O_SYNC);
+    if (mem_fd < 0) {
+        log_e("ms41908: open /dev/mem: %s", strerror(errno));
+        spidev_close();
+        return false;
+    }
+    if (!map_required()) {
+        // A required register page could not be mapped; without it a GPIO or the
+        // VD pulse would silently no-op while moves still reported success.
+        hisi_close();
+        return false;
+    }
+    plsintr_init();
+    return true;
+}
+
+// Channel AB signals done on interrupt bit 1, CD on bit 0.
+static void hisi_done_clear(int ch) { clear_isr(ch ? ISR_FOCUS : ISR_ZOOM); }
+static bool hisi_done_wait(int ch, long us) { return poll_done(ch ? ISR_FOCUS : ISR_ZOOM, (int)us); }
+
+static const MsIo hisi_io = {
+    .open = hisi_open,
+    .close = hisi_close,
+    .xfer = hisi_xfer,
+    .strobe = vd_fz_pulse,
+    .done_clear = hisi_done_clear,
+    .done_wait = hisi_done_wait,
+    .now_us = real_now_us,
+    .sleep_us = real_sleep_us,
+};
+
+static bool sysfs_write(const char *path, const char *val) {
+    int fd = open(path, O_WRONLY);
+    if (fd < 0) return false;
+    bool ok = write(fd, val, strlen(val)) == (ssize_t)strlen(val);
+    close(fd);
+    return ok;
+}
+
+// VD_FZ as a sysfs GPIO, exported if no one has, and driven low between pulses.
+static bool strobe_open(int gpio) {
+    char path[96], num[16];
+    snprintf(path, sizeof path, MS_GPIO_ROOT "/gpio%d/value", gpio);
+    if (access(path, F_OK) != 0) {
+        snprintf(num, sizeof num, "%d", gpio);
+        sysfs_write(MS_GPIO_ROOT "/export", num);
+    }
+    char dir[96];
+    snprintf(dir, sizeof dir, MS_GPIO_ROOT "/gpio%d/direction", gpio);
+    if (!sysfs_write(dir, "low")) {
+        log_e("ms41908: cannot make GPIO %d an output: %s", gpio, strerror(errno));
+        return false;
+    }
+    strobe_fd = open(path, O_WRONLY);
+    if (strobe_fd < 0) {
+        log_e("ms41908: open %s: %s", path, strerror(errno));
+        return false;
+    }
+    return true;
+}
+
+static void gpio_strobe(void) {
+    if (write(strobe_fd, "1", 1) != 1) return;
+    usleep(1000);
+    if (write(strobe_fd, "0", 1) != 1) log_e("ms41908: VD_FZ: %s", strerror(errno));
+}
+
+static void sysfs_close(void) {
+    if (strobe_fd >= 0) { close(strobe_fd); strobe_fd = -1; }
+    spidev_close();
+}
+
+static bool sysfs_open(const MsBoard *b) {
+    if (b->strobe_gpio < 0) {
+        log_e("ms41908: %s names no strobe_gpio for VD_FZ", MS_CONF_PATH);
+        return false;
+    }
+    if (!spidev_open(b)) return false;
+    if (!strobe_open(b->strobe_gpio)) {
+        sysfs_close();
+        return false;
+    }
+    return true;
+}
+
+static const MsIo sysfs_io = {
+    .open = sysfs_open,
+    .close = sysfs_close,
+    .xfer = spidev_xfer,
+    .strobe = gpio_strobe,
+    .now_us = real_now_us,
+    .sleep_us = real_sleep_us,
+};
+
+void ms41908_set_io(const MsIo *io) { s_test_io = io; }
+
+// ---- SPI register access (mirrors xmspi_write) -----------------------------
+
 static bool spi_write(uint8_t addr, uint16_t val) {
-    uint8_t tx[3] = {addr, val & 0xff, val >> 8}, rx[3] = {0};
-    return spi_xfer(tx, rx);
+    unsigned char tx[3] = {addr, val & 0xff, val >> 8}, rx[3] = {0};
+    return s_io->xfer(tx, rx);
 }
 static uint16_t spi_read(uint8_t addr) {
-    uint8_t tx[3] = {addr | 0x40, 0, 0}, rx[3] = {0};
-    spi_xfer(tx, rx);
+    unsigned char tx[3] = {addr | 0x40, 0, 0}, rx[3] = {0};
+    s_io->xfer(tx, rx);
     return rx[1] | (rx[2] << 8);
 }
 
@@ -325,17 +501,13 @@ static bool ms419_init(void) {
 }
 
 static long mono_us(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec * 1000000L + ts.tv_nsec / 1000L;
+    return (long)(s_io ? s_io->now_us() : real_now_us());
 }
 
-// The chip's channel for each axis: zoom on the zoom motor, unless the lens is
+// The chip's channel for each axis (0 AB, 1 CD): zoom on AB, unless the lens is
 // wired the other way round (s_swap).
-static uint8_t zoom_reg(void) { return s_swap ? REG_FOCUS : REG_ZOOM; }
-static int zoom_isr(void) { return s_swap ? ISR_FOCUS : ISR_ZOOM; }
-static uint8_t focus_reg(void) { return s_swap ? REG_ZOOM : REG_FOCUS; }
-static int focus_isr(void) { return s_swap ? ISR_ZOOM : ISR_FOCUS; }
+static int axis_ch(int axis) { return (axis == MS_ZOOM) != s_swap ? 0 : 1; }
+static uint8_t ch_reg(int ch) { return ch ? REG_FOCUS : REG_ZOOM; }
 
 // One motor burst: write ctrl, clear the done ISR, pulse VD_FZ, then hold the
 // burst to a FIXED MS_BURST_MS of wall time — wait for the done ISR up to the
@@ -412,27 +584,48 @@ static void oscin_note(int intct, int psum, long rot_us) {
 // each one is its own pass of the stepping loop -- counted when it lands, and with a stop or a
 // reversal seen before the next.
 static int burst_cap(bool is_focus, int dir) {
-    return is_focus && dir > 0 ? MS_FOCUS_FAR_BURST : MS_STEP_BURST;
+    int most = ms_burst_steps(s_board.units[is_focus ? MS_FOCUS : MS_ZOOM]);
+    return is_focus && dir > 0 && MS_FOCUS_FAR_BURST < most ? MS_FOCUS_FAR_BURST : most;
 }
 
-static bool move_axis(uint8_t rgn, int isr_bit, bool dir, int step) {
-    if (step < 1) step = 1;
-    if (step > 63) step = 63;
-    int psum = 4 * step;
-    uint16_t ctrl = (uint16_t)(psum | CTRL_BASE | (dir ? 0x0100 : 0));
-    uint16_t intct = (uint16_t)ms_burst_intct(psum, s_oscin_hz, MS_ROT_US);
-    uint8_t other = rgn == REG_ZOOM ? REG_FOCUS : REG_ZOOM;
-    if (!ctrl_write(other, CTRL_BASE)) return false;   // still enabled (holding), no steps
-    if (!intct_write(rgn, intct)) return false;
-    if (!ctrl_write(rgn, ctrl)) return false;
-    clear_isr(isr_bit);
-    long t0 = mono_us();
-    vd_fz_pulse();
-    if (poll_done(isr_bit, (MS_BURST_MS - 2) * 1000))   // bounded by the cadence
-        oscin_note(intct, psum, mono_us() - t0);
-    long budget = (long)MS_BURST_MS * 1000, spent = mono_us() - t0;
-    if (spent < budget) usleep((useconds_t)(budget - spent));
+// One burst of step[a] steps toward dir[a] on each axis a, both from the same VD_FZ
+// pulse. A channel with no steps is written first, so a single-axis burst writes
+// the chip in the order libxmaf does. The done wait follows the longer burst.
+static bool move_burst(const int step[MS_AXES], const int dir[MS_AXES]) {
+    int lead = -1, lead_psum = 0, lead_intct = 0;
+    for (int a = 0; a < MS_AXES; a++)
+        if (step[a] < 1 && !ctrl_write(ch_reg(axis_ch(a)), CTRL_BASE))
+            return false;   // still enabled (holding), no steps
+    for (int a = 0; a < MS_AXES; a++) {
+        if (step[a] < 1) continue;
+        int units = s_board.units[a], n = step[a];
+        if (n > MS_PSUM_MAX / units) n = MS_PSUM_MAX / units;
+        int psum = units * n;
+        bool bit = (dir[a] > 0) != s_board.reverse[a];
+        uint16_t ctrl = (uint16_t)(psum | CTRL_BASE | (bit ? CTRL_DIR : 0));
+        uint16_t intct = (uint16_t)ms_burst_intct(psum, s_oscin_hz, MS_ROT_US);
+        uint8_t rgn = ch_reg(axis_ch(a));
+        if (!intct_write(rgn, intct)) return false;
+        if (!ctrl_write(rgn, ctrl)) return false;
+        if (psum > lead_psum) { lead = a; lead_psum = psum; lead_intct = intct; }
+    }
+    if (lead < 0) return true;
+    int ch = axis_ch(lead);
+    if (s_io->done_clear) s_io->done_clear(ch);
+    long long t0 = s_io->now_us();
+    s_io->strobe();
+    if (s_io->done_wait && s_io->done_wait(ch, (MS_BURST_MS - 2) * 1000L))   // bounded by the cadence
+        oscin_note(lead_intct, lead_psum, (long)(s_io->now_us() - t0));
+    long long budget = (long long)MS_BURST_MS * 1000, spent = s_io->now_us() - t0;
+    if (spent < budget) s_io->sleep_us((long)(budget - spent));
     return true;
+}
+
+static bool move_axis(int axis, int dir, int step) {
+    int n[MS_AXES] = {0}, d[MS_AXES] = {0};
+    n[axis] = step;
+    d[axis] = dir;
+    return move_burst(n, d);
 }
 
 // ---- the stepping thread: emulate continuous drive as micro-step bursts -----
@@ -475,6 +668,65 @@ static void focus_burst_unlock(void) {
     if (begin) s_told_focus = true;
     pthread_mutex_unlock(&s_mu);
     if (begin) ptz_motion_report(1, PTZ_AXIS_FOCUS, -1);
+}
+
+// ---- zoom-to-focus tracking (MsBoard.track_*), all under s_mu ----------------
+
+static bool track_on_locked(void) {
+    return s_board.track_n > 0 && s_track_set && !s_home_phase && s_zoom_homed &&
+           s_focus_homed;
+}
+
+// Where tracking puts focus for zoom position `zoom`, inside the span the clamp
+// allows.
+static int track_target_locked(int zoom) {
+    int f = ms_track_focus(&s_board, zoom) + s_track_offset;
+    int lo = s_board.stop_clear < s_lens.focus_max ? s_board.stop_clear : 0;
+    return f < lo ? lo : f > s_lens.focus_max ? s_lens.focus_max : f;
+}
+
+// Focus was moved by something other than tracking, or zoom was placed without
+// moving: keep focus where it now is against the curve.
+static void track_note_locked(void) {
+    if (s_board.track_n > 0 && s_zoom_homed && s_focus_homed && !s_home_phase) {
+        s_track_offset = s_focus_pos - ms_track_focus(&s_board, s_zoom_pos);
+        s_track_set = true;
+    }
+}
+
+static bool track_pending_locked(void) {
+    return track_on_locked() && track_target_locked(s_zoom_pos) != s_focus_pos;
+}
+
+// The focus burst toward the curve one zoom burst of `zstep` toward `zdir` asks
+// for, ridden on the same pulse: its steps and way, 0 steps for none.
+static int track_ride_locked(int zstep, int zdir, int *fdir) {
+    *fdir = 0;
+    if (!track_on_locked()) return 0;
+    int left = track_target_locked(s_zoom_pos + zdir * zstep) - s_focus_pos;
+    if (!left) return 0;
+    *fdir = left > 0 ? 1 : -1;
+    int cap = burst_cap(true, *fdir), n = left > 0 ? left : -left;
+    return n < cap ? n : cap;
+}
+
+// One focus burst toward the curve, when focus is off it and nothing else moves.
+// Drops s_mu for the burst; true when it did.
+static bool track_burst_locked(void) {
+    if (!track_pending_locked()) return false;
+    int dir, n = track_ride_locked(0, 0, &dir);
+    focus_burst_unlock();
+    bool ok = move_axis(MS_FOCUS, dir, n);
+    pthread_mutex_lock(&s_mu);
+    if (!ok) {
+        // The bus failed: stop chasing the curve until focus is moved again.
+        s_track_set = false;
+        return true;
+    }
+    s_focus_pos += dir * n;
+    s_focus_last_dir = dir;
+    s_moved_manual = true;
+    return true;
 }
 
 // Where the axes stopped, once per stop, at info level: the one way an owner
@@ -636,7 +888,8 @@ static void *step_thread(void *arg) {
     while (s_run) {
         // Any move waits for the stream (streaming_locked) -- except a precise request already
         // aborted, which only has to be answered, so a caller blocked on it is let go.
-        bool work = s_req_kind != 0 || s_focus_dir != 0 || s_zoom_dir != 0;
+        bool work = s_req_kind != 0 || s_focus_dir != 0 || s_zoom_dir != 0 ||
+                    track_pending_locked();
         if (work && !(s_req_kind != 0 && s_req_abort) && !streaming_locked()) continue;
         if (work && lens_state_moving_locked()) continue;
         // A synchronous precise-move / home request (af3's focus search) takes priority and runs
@@ -655,17 +908,18 @@ static void *step_thread(void *arg) {
                 int req, burst;
                 if (kind == 2) {                         // HOME: ram to the near stop
                     if (s_focus_homed) break;
-                    dir = -1; req = MS_STEP_BURST; burst = MS_STEP_BURST;
+                    dir = -1; req = burst = burst_cap(true, -1);
                 } else {                                 // STEP: n microsteps, clamped when homed
                     req = want - moved;
                     if (req <= 0) break;
                     if (req > burst_cap(true, dir)) req = burst_cap(true, dir);
                     burst = !s_focus_homed ? ms_unhomed_step(dir, req)
-                                           : ms_clamp_span(s_focus_pos, dir, req, MS_STOP_CLEAR, max);
+                                           : ms_clamp_span(s_focus_pos, dir, req,
+                                                           s_board.stop_clear, max);
                     if (burst == 0) break;               // at the soft stop this way
                 }
                 focus_burst_unlock();
-                bool ok = move_axis(focus_reg(), focus_isr(), dir > 0, burst);
+                bool ok = move_axis(MS_FOCUS, dir, burst);
                 if (ok) s_focus_last_dir = dir > 0 ? 1 : -1;
                 pthread_mutex_lock(&s_mu);
                 if (!ok) break;
@@ -675,6 +929,7 @@ static void *step_thread(void *arg) {
                     s_focus_run += burst;
                     if (s_focus_run >= max) { s_focus_homed = true; s_focus_pos = 0; s_focus_run = 0; }
                 }
+                track_note_locked();
                 moved += burst;
                 if (kind == 1 && burst < req) break;     // clamp gave less than asked → hit the stop
             }
@@ -686,6 +941,7 @@ static void *step_thread(void *arg) {
         int fdir = s_focus_dir, zdir = s_zoom_dir;
         if (fdir == 0 && zdir == 0) {
             if (zoom_still_locked()) continue;
+            if (track_burst_locked()) continue;
             if (focus_still_locked()) continue;
             ms_log_positions();
             if (s_lens_home && !s_state_broken && !s_home_phase && s_zoom_homed &&
@@ -710,8 +966,9 @@ static void *step_thread(void *arg) {
         // all bounds the other way -- a count from wherever the lens sat at load
         // let FAR run on into the far stop -- so an unhomed axis moves toward its
         // home stop only. Homed, the clamp applies both ways from a known 0.
-        int step = !*homed ? ms_unhomed_step(dir, MS_STEP_BURST)
-                           : ms_clamp_span(*pos, dir, burst_cap(!is_zoom, dir), MS_STOP_CLEAR, max);
+        int step = !*homed ? ms_unhomed_step(dir, burst_cap(!is_zoom, dir))
+                           : ms_clamp_span(*pos, dir, burst_cap(!is_zoom, dir),
+                                           s_board.stop_clear, max);
         if ((is_zoom && s_home_phase == 3) || (!is_zoom && (s_home_phase == 4 || s_home_phase == 5))) {
             // Back to where the last run left it, whichever way that now is (a seed
             // that arrives during this leg moves the target). Phase 4 stops short of
@@ -743,6 +1000,14 @@ static void *step_thread(void *arg) {
                 s_home_phase = 0;
             }
             if (!s_home_phase) {
+                // Tracking keeps a focus that homing took back to; with none to take
+                // it back to, it puts focus on the curve.
+                if (s_focus_target > 0) {
+                    track_note_locked();
+                } else {
+                    s_track_offset = 0;
+                    s_track_set = true;
+                }
                 log_i("ms41908: homed, zoom at %d of %d, focus at %d of %d", s_zoom_pos,
                       s_lens.zoom_max, s_focus_pos, s_lens.focus_max);
                 // Nothing was reported while homing (see below); now the zoom is
@@ -757,6 +1022,7 @@ static void *step_thread(void *arg) {
         }
         if (step == 0) {
             if (zoom_still_locked()) continue;
+            if (track_burst_locked()) continue;
             if (focus_still_locked()) continue;
             // At the stop in the commanded direction (e.g. af2's cold near-stop
             // seek once focus is homed): idle without spinning, staying responsive
@@ -778,8 +1044,23 @@ static void *step_thread(void *arg) {
         } else {
             focus_burst_unlock();
         }
-        bool ok = move_axis(is_zoom ? zoom_reg() : focus_reg(),
-                            is_zoom ? zoom_isr() : focus_isr(), dir > 0, step);
+        bool ok;
+        if (is_zoom) {
+            // Focus moves on the same pulse, toward the tracking curve.
+            int n[MS_AXES] = {step, 0}, d[MS_AXES] = {dir, 0};
+            pthread_mutex_lock(&s_mu);
+            n[MS_FOCUS] = track_ride_locked(step, dir, &d[MS_FOCUS]);
+            pthread_mutex_unlock(&s_mu);
+            ok = move_burst(n, d);
+            if (ok && n[MS_FOCUS]) {
+                pthread_mutex_lock(&s_mu);
+                s_focus_pos += d[MS_FOCUS] * n[MS_FOCUS];
+                s_focus_last_dir = d[MS_FOCUS];
+                pthread_mutex_unlock(&s_mu);
+            }
+        } else {
+            ok = move_axis(MS_FOCUS, dir, step);
+        }
         if (ok && !is_zoom) s_focus_last_dir = dir > 0 ? 1 : -1;
         float mag = 0.0f;
         bool report = false;
@@ -794,6 +1075,7 @@ static void *step_thread(void *arg) {
                     *homed = true; *pos = 0; *run = 0;
                 }
             }
+            if (!is_zoom) track_note_locked();
             // Only from a verified origin, and not while homing: the engine reads the
             // saved magnification after the lens opens to set where homing returns to,
             // and a report from the home stop would overwrite it first.
@@ -820,14 +1102,6 @@ static void *step_thread(void *arg) {
 
 // ---- vtable ops ------------------------------------------------------------
 
-static void unmap_pages(void) {
-    for (int i = 0; i < MAX_PAGES && pages[i].p; i++) {
-        munmap((void *)pages[i].p, 0x1000);
-        pages[i].p = NULL;
-        pages[i].base = 0;
-    }
-}
-
 // The lens from ptz.lens*, each figure kept only inside a range a lens can
 // have: a value the schema should have refused leaves that one at the LH13's.
 static int lens_int(const char *key, int lo, int hi, int def) {
@@ -835,68 +1109,63 @@ static int lens_int(const char *key, int lo, int hi, int def) {
     return v >= lo && v <= hi ? v : def;
 }
 
+// A figure the board file gives is the board's; ptz.lens* say the rest.
 static void ms_lens_from_config(void) {
     MsLens l = MS_LENS_DEFAULT;
-    l.zoom_max = lens_int("lensZoomSteps", 200, 20000, l.zoom_max);
-    l.focus_max = lens_int("lensFocusSteps", 200, 20000, l.focus_max);
-    int mag = lens_int("lensZoomMax", 2, 60, (int)l.mag_max);
-    l.mag_max = (float)mag;
-    l.zoom_reversed = config_get_boolean("ptz", "lensZoomReversed");
+    const MsBoard *b = &s_board;
+    l.zoom_max = b->travel[MS_ZOOM] > 0 ? b->travel[MS_ZOOM]
+                                        : lens_int("lensZoomSteps", 200, 20000, l.zoom_max);
+    l.focus_max = b->travel[MS_FOCUS] > 0 ? b->travel[MS_FOCUS]
+                                          : lens_int("lensFocusSteps", 200, 20000, l.focus_max);
+    l.mag_max = b->zoom_mag > 0 ? b->zoom_mag
+                                : (float)lens_int("lensZoomMax", 2, 60, (int)l.mag_max);
+    l.zoom_reversed = b->zoom_home_wide >= 0 ? b->zoom_home_wide != 0
+                                             : config_get_boolean("ptz", "lensZoomReversed");
+    l.focus_reversed = b->focus_home_far > 0;
     s_lens = l;
-    s_swap = config_get_boolean("ptz", "lensSwap");
+    s_swap = b->swap >= 0 ? b->swap != 0 : config_get_boolean("ptz", "lensSwap");
+    s_lens_home = b->home >= 0 ? b->home != 0 : config_get_boolean("ptz", "lensHome");
     // af3 sizes its search from the focus travel: the vtable carries this lens's. Not the
     // backlash, though: gear slack is the gear's, a fixed number of steps whatever the travel, and
     // scaling it with a longer lensFocusSteps made af3 overshoot the crest by that much more.
     act_ms41908.focus_steps = l.focus_max;
+    act_ms41908.own_focus = !b->autofocus;
+}
+
+static void ms_board_load(void) {
+    ms_board_defaults(&s_board);
+    FILE *f = fopen(MS_CONF_PATH, "r");
+    if (!f) return;
+    char line[256];
+    int n = 0;
+    while (fgets(line, sizeof line, f)) {
+        n++;
+        line[strcspn(line, "\r\n")] = 0;
+        if (!ms_board_line(&s_board, line))
+            log_w("ms41908: %s:%d: ignoring '%s'", MS_CONF_PATH, n, line);
+    }
+    fclose(f);
 }
 
 static bool ms_open(void) {
     pthread_mutex_lock(&s_mu);
-    if (spi_fd >= 0) {
+    if (s_io) {
         pthread_mutex_unlock(&s_mu);
         return true;
     }
-    int fd = open(MS_SPIDEV, O_RDWR);
-    if (fd < 0) {
-        pthread_mutex_unlock(&s_mu);
-        return false;   // motion.c owns the rate-limited retry logging
-    }
-    uint8_t mode = MS_SPI_MODE, bits = 8;
-    uint32_t hz = MS_SPI_HZ;
-    if (ioctl(fd, SPI_IOC_WR_MODE, &mode) < 0 ||
-        ioctl(fd, SPI_IOC_WR_BITS_PER_WORD, &bits) < 0 ||
-        ioctl(fd, SPI_IOC_WR_MAX_SPEED_HZ, &hz) < 0) {
-        log_e("ms41908: SPI config: %s", strerror(errno));
-        close(fd);
+    ms_board_load();
+    const MsIo *io = s_test_io ? s_test_io : s_board.hisilicon ? &hisi_io : &sysfs_io;
+    if (!io->open(&s_board)) {
         pthread_mutex_unlock(&s_mu);
         return false;
     }
-    int mfd = open("/dev/mem", O_RDWR | O_SYNC);
-    if (mfd < 0) {
-        log_e("ms41908: open /dev/mem: %s", strerror(errno));
-        close(fd);
-        pthread_mutex_unlock(&s_mu);
-        return false;
-    }
-    spi_fd = fd;
-    mem_fd = mfd;
-    if (!map_required()) {
-        // A required register page could not be mapped; without it a GPIO or the
-        // VD pulse would silently no-op while moves still reported success.
-        unmap_pages();
-        close(spi_fd); spi_fd = -1;
-        close(mem_fd); mem_fd = -1;
-        pthread_mutex_unlock(&s_mu);
-        return false;
-    }
-    plsintr_init();
+    s_io = io;
     if (!ms419_init()) {
         // The chip is not answering on the SPI bus (pinmux/wiring, not a missing
         // stream — register reads need no VD). Report no motor and let motion.c
         // retry; a stepping thread that could never move is worse than none.
-        unmap_pages();
-        close(spi_fd); spi_fd = -1;
-        close(mem_fd); mem_fd = -1;
+        s_io->close();
+        s_io = NULL;
         pthread_mutex_unlock(&s_mu);
         return false;
     }
@@ -920,7 +1189,9 @@ static bool ms_open(void) {
     s_streaming = false;   // a restarted majestic brings the sensor up again
     s_stream_told = false;
     s_stream_read_at = -1;
-    s_lens_home = config_get_boolean("ptz", "lensHome");
+    s_track_offset = 0;
+    s_track_set = false;
+    if (!s_board.wait_stream) s_streaming = true;   // the lens steps without the sensor
     int rec_zoom = -1, rec_focus = -1;
     s_state_broken = false;
     s_state_rest = false;
@@ -932,6 +1203,7 @@ static bool ms_open(void) {
         s_state_rest = true;
         s_state_zoom = rec_zoom;
         s_state_focus = rec_focus;
+        track_note_locked();
         log_i("ms41908: the lens is where the last run left it at rest (zoom %d, focus %d); "
               "no homing", rec_zoom, rec_focus);
     } else if (s_lens_home) {
@@ -964,9 +1236,8 @@ static bool ms_open(void) {
         // retry does not take the already-open fast path and inherit a dead lens.
         log_e("ms41908: cannot start the stepping thread: %s", strerror(rc));
         s_run = 0;
-        unmap_pages();
-        close(spi_fd); spi_fd = -1;
-        close(mem_fd); mem_fd = -1;
+        s_io->close();
+        s_io = NULL;
         pthread_mutex_unlock(&s_mu);
         return false;
     }
@@ -1064,6 +1335,7 @@ static bool ms_seed_zoom(float mag) {
         s_zoom_pos = ms_lens_zoom_pos_for_mag(&s_lens, mag);
         s_zoom_homed = true;
         s_zoom_run = 0;
+        track_note_locked();
     }
     pthread_mutex_unlock(&s_mu);
     return true;
@@ -1123,7 +1395,7 @@ static int ms_focus_step(int dir, int n) {
     if (n <= 0) return 0;
     pthread_mutex_lock(&s_mu);
     while (s_home_phase && s_run) pthread_cond_wait(&s_done, &s_mu);   // homing first
-    if (spi_fd < 0 || !s_run) { pthread_mutex_unlock(&s_mu); return 0; }
+    if (!s_io || !s_run) { pthread_mutex_unlock(&s_mu); return 0; }
     s_req_dir = dir < 0 ? -1 : 1;
     s_req_n = n;
     s_req_abort = 0;
@@ -1140,7 +1412,7 @@ static int ms_focus_step(int dir, int n) {
 static bool ms_focus_home(void) {
     pthread_mutex_lock(&s_mu);
     while (s_home_phase && s_run) pthread_cond_wait(&s_done, &s_mu);   // homing first
-    if (spi_fd < 0 || !s_run) { pthread_mutex_unlock(&s_mu); return false; }
+    if (!s_io || !s_run) { pthread_mutex_unlock(&s_mu); return false; }
     if (!s_focus_homed) {
         s_req_abort = 0;
         s_req_kind = 2;
@@ -1194,9 +1466,10 @@ static void ms_close(void) {
             s_state_focus = s_focus_pos;
         }
     }
-    unmap_pages();
-    if (spi_fd >= 0) { close(spi_fd); spi_fd = -1; }
-    if (mem_fd >= 0) { close(mem_fd); mem_fd = -1; }
+    if (s_io) {
+        s_io->close();
+        s_io = NULL;
+    }
     pthread_mutex_unlock(&s_mu);
 }
 

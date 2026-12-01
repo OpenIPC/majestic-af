@@ -60,8 +60,11 @@ the copy in majestic in the same breath.
   continuous drive so af2's timed model is unchanged, and magnification derived
   from the dead-reckoned zoom position. Ported from OpenIPC/motors `ms41908-lens`.
 - `src/ms41908_calc.c` — that backend's pure logic (verb→axis, soft-limit clamp,
-  zoom→magnification curve), split out so `tests/actuator_test.c` pins it with no
-  hardware, the way proto_test pins the frames.
+  zoom→magnification curve, the board file `/etc/ms41908.conf`, the zoom→focus
+  tracking table), split out so `tests/actuator_test.c` and `tests/ms41908_test.c`
+  pin it with no hardware, the way proto_test pins the frames. The bus sits behind
+  `MsIo`, so `tests/ms41908_test.c` also runs the backend, thread and all, on a
+  register model of the chip (`tests/ms41908_fake.c`).
 - `src/act_gpiostep.c` — a pan/tilt head of two 4-wire steppers driven straight off
   GPIO by OpenIPC/firmware's `gpiostep.ko` (`/dev/motorDev`, one ioctl per move):
   the Goke GK7205V510 PTZ cameras. A stepping thread in act_ms41908's shape, homing
@@ -174,7 +177,10 @@ vtable is the seam: motion.c keeps the arbitration and reaches the wire only thr
   dead-reckons and pushes it through `af_zoom_report()`; `fd()` returns -1, which is
   what keeps the UART reader and wake-retry off. `has()` carries only
   stop/near/far/tele/wide (no pan/tilt, no ICR). The motor only steps while the ISP
-  is producing VD, so majestic must be streaming for motion. The soft travel limits
+  is producing VD, so majestic must be streaming for motion. A board with a file
+  (`/etc/ms41908.conf`) can say otherwise, and can put the chip on any spidev with
+  VD_FZ on a sysfs GPIO, give each motor its gear ratio and wiring, and carry a
+  zoom→focus tracking table. The soft travel limits
   are the exact libxmaf values; the zoom→magnification and parfocal curves are
   best-effort placeholders calibrated on hardware.
 

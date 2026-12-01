@@ -206,6 +206,58 @@ travel, so FAR or the away zoom is refused until a seek has found the origin. Th
 at the end of every move (`ms41908: zoom at N of M ...`), which is how a lens's
 travel is measured on the camera.
 
+A board other than the Hi3516A one describes itself in `/etc/ms41908.conf`, one
+`key=value` per line. Without the file nothing changes. A figure in the file takes
+precedence over the `ptz.lens*` setting for it, and those settings still supply
+anything the file leaves out.
+
+| Key | Default | |
+|---|---|---|
+| `spidev` | `/dev/spidev1.0` | the chip's SPI device |
+| `spi_mode`, `spi_hz` | 0, 5000000 | clock polarity and phase (0..3) and rate; LSB first and chip select high are always set |
+| `hisilicon` | 1 | the Hi3516A pinmux, chip-enable GPIO, VD_FZ GPIO and done interrupt, through `/dev/mem` |
+| `strobe_gpio` | none | with `hisilicon=0`: the sysfs GPIO number of VD_FZ, exported if needed |
+| `zoom_units`, `focus_units` | 4 | PSUM units per counted step (the gear ratio); a burst never exceeds 255 units |
+| `zoom_reverse`, `focus_reverse` | 0 | the motor's direction bit is wired the other way |
+| `zoom_travel`, `focus_travel` | `ptz.lens*Steps` | steps from stop to stop |
+| `zoom_home`, `focus_home` | tele, near | which end the home stop (position 0) is |
+| `zoom_mag` | `ptz.lensZoomMax` | magnification at the tele end |
+| `swap`, `home` | `ptz.lensSwap`, `ptz.lensHome` | as those settings |
+| `stop_clear` | 100 | steps a move stays off the home stop |
+| `wait_stream` | 1 | hold every move until the focus statistic reads |
+| `autofocus` | 1 | 0: book no autofocus pass after a zoom (`/autofocus` still runs one) |
+| `track` | none | zoom-to-focus table, `zoom:focus,...` in steps from the home stops, zoom ascending |
+
+With a `track` table, focus follows every zoom along the table (straight lines
+between its points, flat past its ends), on the same VD_FZ pulses as the zoom. A
+focus move by hand or by an autofocus pass sets how far off the curve focus sits, and
+later zooms keep that distance. After homing with no saved focus, focus goes onto the
+curve.
+
+This example carries the figures of a stock lens configuration for an NT98566 camera
+with an AN41908 on SPI 1, VD_FZ on GPIO 227 and no done signal. Which zoom end is
+home, which focus end is near, and the table are still to be measured on the camera.
+
+```
+spidev=/dev/spidev1.0
+spi_mode=3
+spi_hz=4000000
+hisilicon=0
+strobe_gpio=227
+zoom_units=16
+focus_units=20
+zoom_reverse=1
+zoom_travel=1044
+focus_travel=1550
+zoom_home=wide
+zoom_mag=2.9
+home=1
+stop_clear=8
+wait_stream=0
+autofocus=0
+#track=0:300,522:500,1044:900
+```
+
 Focus-value support on other SoCs (Ingenic T31 has the metric) widens where the
 plugin is useful.
 
