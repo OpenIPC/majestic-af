@@ -87,8 +87,9 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   The head is driven into its stops only on a board that sets `calibrate=1`, once at open,
   and only on an axis the saved file does not cover, because repeated stop hits have
   latched this chip. No command calibrates it again: a restart of majestic with no saved
-  position does. `day` and `night` pulse the filter coil for 300 ms once the motor
-  has stopped, and majestic's night mode sends them at each switch. The chip times its steps from a 15 MHz clock the SoC provides; without
+  position does. `day` and `night` pulse the filter coil for 300 ms with the motor
+  idle, between two segments of a move in progress, which then goes on. majestic's
+  night mode sends them at each switch. The chip times its steps from a 15 MHz clock the SoC provides; without
   it the chip answers on the bus and runs nothing, and the backend logs `no 15 MHz
   reference clock`, reports no motion, and refuses moves until a new start-up finds
   the chip running.

@@ -842,13 +842,14 @@ static bool ms6_emit(enum PtzVerb v, int speed) {
             s_calibrate_cancel = true;   // a stop stops the seek too
         }
     } else if (v == PTZ_DAY || v == PTZ_NIGHT) {
-        // The filter verb takes the wire as any verb does, so it ends the
-        // move in progress. The pulse then runs to its end: a stop does not
-        // cut it short, which could leave the filter halfway.
+        // The pulse runs between two segments and the move in progress goes
+        // on after it. Night mode sends this verb in the middle of a move
+        // that motion.c goes on tracking, and an operator's day or night ends
+        // the move through motion.c, which stops it at that verb's deadline.
+        // The pulse runs to its end: a stop does not cut it short, which
+        // could leave the filter halfway.
         ok = usable_locked();
         if (ok) {
-            s_dir[MS6_PAN] = s_dir[MS6_TILT] = 0;
-            s_left[MS6_PAN] = s_left[MS6_TILT] = -1;
             s_coil = v == PTZ_DAY ? MS6_ICR_DAY : MS6_ICR_NIGHT;
         }
     } else {

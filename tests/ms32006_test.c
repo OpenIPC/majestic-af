@@ -659,23 +659,40 @@ TEST day_and_night_pulse_the_coil(void) {
     PASS();
 }
 
-// A filter verb during a move ends the move; the pulse starts once the motor
-// has stopped, and no step is taken while a coil bit is set.
+// A filter verb during a held move pulses the coil between two segments, with
+// no step taken while a coil bit is set, and the move goes on after it.
 TEST a_pulse_waits_for_the_motor(void) {
     setup(TRAVEL, "3680 620\n");
     fake_place(3680, 620);
     ASSERT(open_idle());
     fake_forget();
-    fake_at_ms(fake_now_ms() + 500, do_night);
+    long long t0 = fake_now_ms();
+    fake_at_ms(t0 + 500, do_night);
+    fake_at_ms(t0 + 1500, do_stop);
     ASSERT(ACT.emit(PTZ_RIGHT, 0));
     wait_idle();
     ASSERT_EQ(1, fake_pulses());
     FakePulse n = fake_pulse_at(0);
-    FakeRun last = fake_run_at(fake_runs() - 1);
-    ASSERT(n.on_us >= last.end_us);
     ASSERT(n.off_us > n.on_us);
+    ASSERT(fake_run_at(fake_runs() - 1).start_us >= n.off_us);
     ASSERT_FALSE(fake_coil_while_running());
     ASSERT_FALSE(fake_go_while_running());
+    PASS();
+}
+
+// Night mode switching during a counted move: the move still runs its whole
+// count, as motion.c, which goes on tracking it, expects.
+TEST night_mode_leaves_a_counted_move_to_finish(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_forget();
+    fake_at_ms(fake_now_ms() + 500, do_night);
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 1000, 0));
+    wait_idle();
+    ASSERT_EQ(1, fake_pulses());
+    ASSERT_EQ(4680, fake_head(MS6_PAN));
+    ASSERT_FALSE(fake_coil_while_running());
     PASS();
 }
 
@@ -827,6 +844,7 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(calibrating_only_what_was_not_saved);
     RUN_TEST(day_and_night_pulse_the_coil);
     RUN_TEST(a_pulse_waits_for_the_motor);
+    RUN_TEST(night_mode_leaves_a_counted_move_to_finish);
     RUN_TEST(no_clock_at_open_is_found_by_the_first_move);
     RUN_TEST(no_clock_after_open_is_found_by_the_first_move);
     RUN_TEST(a_bus_failure_withdraws_the_position);
