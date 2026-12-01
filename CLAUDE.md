@@ -68,6 +68,12 @@ the copy in majestic in the same breath.
   into both gearbox stops once per boot, soft limits from `/etc/gpiostep.conf`.
 - `src/gpiostep_calc.c` — its pure logic (the config parser, verb→axis/direction,
   the soft-limit clamp), pinned by `tests/gpiostep_test.c`.
+- `src/act_ms32006.c` is a pan/tilt head and IR-cut coil on an MS32006 (TMI8150
+  family) I2C stepper driver, in act_gpiostep's shape. The bus sits behind `Ms6Io`,
+  so `tests/ms32006_test.c` runs the backend, thread and all, on a register model of
+  the chip with a clock of its own (`tests/ms32006_fake.c`).
+- `src/ms32006_calc.c` holds its pure logic: the register bytes, the ramp, the
+  clamp, the board file `/etc/ms32006.conf`.
 - `src/motion.c` — the motor's single owner. Holds the arbitration — one verb on
   the wire at a time, the watchdog that stops a manual move on its deadline, the
   after-zoom booking — and reaches the wire ONLY through the actuator vtable.

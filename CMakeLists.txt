@@ -38,7 +38,9 @@ add_library(majestic-af SHARED
     src/act_gpiostep.c
     src/gpiostep_calc.c
     src/act_visca.c
-    src/visca_calc.c)
+    src/visca_calc.c
+    src/act_ms32006.c
+    src/ms32006_calc.c)
 
 target_include_directories(majestic-af PRIVATE include)
 
@@ -129,6 +131,19 @@ if(NOT CMAKE_CROSSCOMPILING)
         tests/visca_main.c tests/visca_test.c src/visca_calc.c)
     target_include_directories(visca_test PRIVATE include tests)
     add_test(NAME visca COMMAND visca_test)
+
+    # The MS32006 backend: its pure logic, and the backend itself with its
+    # stepping thread against a register-level model of the chip on a clock of
+    # its own (tests/ms32006_fake.c), so a move of seconds runs in microseconds.
+    add_executable(ms32006_test
+        tests/ms32006_main.c tests/ms32006_test.c tests/ms32006_fake.c
+        src/act_ms32006.c src/ms32006_calc.c src/proto.c)
+    target_include_directories(ms32006_test PRIVATE include tests)
+    target_compile_definitions(ms32006_test PRIVATE FILE_BASENAME="ms32006"
+        MS6_CONF_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-ms32006.conf"
+        MS6_POS_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-ms32006.pos")
+    target_link_libraries(ms32006_test PRIVATE pthread)
+    add_test(NAME ms32006 COMMAND ms32006_test)
 
     # The settings description the core declares (cmd "schema"). Pure, so it
     # runs with a list of its own, and with the real one from actuator.c

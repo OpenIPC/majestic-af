@@ -1,0 +1,940 @@
+// act_ms32006: a pan/tilt head and an IR-cut filter on one I2C stepper driver.
+//
+// The MS32006 (a TMI8150-family part) drives two steppers and a filter coil
+// from eleven registers. Each motor has an indexer: it is given a step period,
+// a count and a direction, a GO bit starts it, and the bit clears itself when
+// the count is done. The chip has no limit inputs and reports no position, and
+// nothing is known that ends a count early. It takes its step timing from a
+// 15 MHz clock the SoC must provide. Without that clock it still answers on
+// the bus and keeps what is written to it, and runs nothing.
+//
+// The shape is act_gpiostep's. emit() records a direction and never blocks. A
+// stepping thread turns a held direction into a chain of short counted
+// segments (ms6_plan(), about MS6_SEGMENT_MS each), so a stop lands at the end
+// of the segment in progress. A segment counts toward the position only once
+// the chip has been seen running it. One the chip accepted and did not run is
+// the sign of the missing clock: the move ends there, the head is reported
+// still, and every verb is refused until a new start-up finds the chip alive.
+//
+// The filter coil is two bits of the register that holds the GO bits. The
+// thread sets one of them for MS6_ICR_PULSE_MS between two segments and then
+// clears both, and every GO write puts back the coil bits it read, so the
+// pulse and the moves cannot disturb each other.
+//
+// What the head looks like is the board's to say, in MS6_CONF_PATH. With a
+// travel known, the position is taken from the file the last run saved or
+// counted from a calibration seek into the stops, and every move is then clamped
+// short of them. The seek runs at open only where the board file asks for it
+// (calibrate=1) and only on an axis the saved file did not vouch for. Without one
+// or the other the axis moves unclamped and reports no position.
+
+#include "act_ms32006.h"
+#include "actuator.h"
+#include "motion.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/i2c-dev.h>
+#include <linux/i2c.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <majestic/log.h>
+
+// ---- the I2C device ---------------------------------------------------------
+
+static int r_fd = -1;
+
+// No kernel driver binds to the chip, and I2C_SLAVE_FORCE takes the address
+// whether one does or not.
+static bool real_open(const char *device, int address) {
+    int fd = open(device, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    if (ioctl(fd, I2C_SLAVE_FORCE, address) < 0) {
+        close(fd);
+        return false;
+    }
+    r_fd = fd;
+    return true;
+}
+
+static void real_close(void) {
+    if (r_fd >= 0) {
+        close(r_fd);
+        r_fd = -1;
+    }
+}
+
+// One register per transfer, as an I2C block of one byte: the framing the
+// vendor firmware uses.
+static int real_xfer(unsigned char rw, unsigned char reg, union i2c_smbus_data *d) {
+    struct i2c_smbus_ioctl_data a = {
+        .read_write = rw,
+        .command = reg,
+        .size = I2C_SMBUS_I2C_BLOCK_DATA,
+        .data = d,
+    };
+    return ioctl(r_fd, I2C_SMBUS, &a);
+}
+
+static int real_read(unsigned char reg) {
+    union i2c_smbus_data d;
+    memset(&d, 0, sizeof d);
+    d.block[0] = 1;
+    if (real_xfer(I2C_SMBUS_READ, reg, &d) < 0 || d.block[0] != 1) {
+        return -1;
+    }
+    return d.block[1];
+}
+
+static bool real_write(unsigned char reg, unsigned char val) {
+    union i2c_smbus_data d;
+    memset(&d, 0, sizeof d);
+    d.block[0] = 1;
+    d.block[1] = val;
+    return real_xfer(I2C_SMBUS_WRITE, reg, &d) >= 0;
+}
+
+static long long real_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+}
+
+static void real_sleep_ms(long ms) {
+    struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
+    while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {
+    }
+}
+
+static const Ms6Io real_io = {
+    .open = real_open,
+    .close = real_close,
+    .read = real_read,
+    .write = real_write,
+    .now_ms = real_now_ms,
+    .sleep_ms = real_sleep_ms,
+};
+
+static const Ms6Io *io = &real_io;
+
+void ms32006_set_io(const Ms6Io *test_io) { io = test_io ? test_io : &real_io; }
+
+// ---- state ------------------------------------------------------------------
+
+// A chip found dormant or silent is asked again no sooner than this, at open
+// and while open. The start-up it takes resets the chip and holds the caller
+// (motion.c's lock, at open) for MS6_RESET_MS, and every status request of the
+// WebUI retries the open.
+#define MS6_PROBE_MS 10000
+// How often the end of a segment is looked for once its time is up.
+#define MS6_POLL_MS 2
+
+static pthread_mutex_t s_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t s_cv = PTHREAD_COND_INITIALIZER;
+static pthread_t s_thread;
+static bool s_thread_valid = false;
+static int s_run = 0;
+static bool s_open = false;
+static Ms6Config s_cfg;
+// What the last verbs armed, per axis. The head runs one axis at a time: a
+// count armed on the second axis waits for the first to finish.
+static int s_dir[MS6_AXES];     // -1 left or down, +1 right or up, 0 still
+static int s_speed[MS6_AXES];   // 1..63, or 0 for the board's rate
+static int s_left[MS6_AXES] = {-1, -1};   // steps to go on a counted move; -1 = until stopped
+static int s_done[MS6_AXES];    // steps into the move, which is where the ramp is
+static unsigned s_gen[MS6_AXES];
+static int s_cur = MS6_PAN;     // the axis whose move is in progress
+static int s_pos[MS6_AXES];
+// Per axis, under s_mu. "known": s_pos is a physical position. "lost": the
+// board asked for a seek and it did not finish, so the axis is refused moves
+// until a restart calibrates it.
+static bool s_known[MS6_AXES];
+static bool s_lost[MS6_AXES];
+static bool s_calibrating = false;
+static bool s_starting = false;
+static bool s_calibrate_cancel = false;
+static bool s_dirty = false;
+static bool s_pos_saved = false;
+static bool s_limit_said[MS6_AXES][2];
+static unsigned char s_coil = 0;   // the coil bit a day or night verb asked for
+static enum Ms6Health s_health = MS6_HEALTHY;
+static bool s_probe_wanted = false;
+static long long s_probe_at;
+// The last open found no chip that runs, when, and what was wrong: for the
+// back-off, and so the reason is logged once and not on every retry.
+static bool s_refused = false;
+static long long s_refused_at;
+static enum Ms6Health s_refused_why;
+
+static const char *axis_name(int axis) { return axis == MS6_PAN ? "pan" : "tilt"; }
+
+static void load_config(void) {
+    ms6_config_defaults(&s_cfg);
+    FILE *f = fopen(MS6_CONF_PATH, "r");
+    if (!f) {
+        log_w("ms32006: no %s, so no travel limits, no position and no calibration", MS6_CONF_PATH);
+        return;
+    }
+    char line[160];
+    int n = 0;
+    while (fgets(line, sizeof line, f)) {
+        n++;
+        line[strcspn(line, "\r\n")] = 0;
+        if (!ms6_config_line(&s_cfg, line)) {
+            log_w("ms32006: %s:%d: ignoring '%s'", MS6_CONF_PATH, n, line);
+        }
+    }
+    fclose(f);
+}
+
+static bool limited(int axis) { return s_cfg.travel[axis] > 0; }
+
+static bool restore_pos(void) {
+    FILE *f = fopen(s_cfg.pos_file, "r");
+    if (!f) {
+        return false;
+    }
+    char line[64];
+    bool read = fgets(line, sizeof line, f) != NULL;
+    fclose(f);
+    if (!read) {
+        return false;
+    }
+    int pos[MS6_AXES];
+    bool known[MS6_AXES];
+    if (!ms6_parse_pos(&s_cfg, line, pos, known)) {
+        return false;
+    }
+    for (int a = 0; a < MS6_AXES; a++) {
+        if (known[a]) {
+            s_pos[a] = pos[a];
+            s_known[a] = true;
+        }
+    }
+    s_pos_saved = true;
+    return true;
+}
+
+// An axis with no known position is written as -1, which no travel contains.
+static void save_pos(void) {
+    if (!s_known[MS6_PAN] && !s_known[MS6_TILT]) {
+        return;
+    }
+    FILE *f = fopen(s_cfg.pos_file, "w");
+    if (f) {
+        fprintf(f, "%d %d\n", s_known[MS6_PAN] ? s_pos[MS6_PAN] : -1,
+                s_known[MS6_TILT] ? s_pos[MS6_TILT] : -1);
+        fclose(f);
+        s_pos_saved = true;
+    }
+}
+
+// The saved position goes when the head starts to move and comes back when
+// it stops, so a majestic killed mid-move leaves no file to trust.
+static void forget_saved_pos(void) {
+    if (s_pos_saved) {
+        unlink(s_cfg.pos_file);
+        s_pos_saved = false;
+    }
+}
+
+// ---- the chip ---------------------------------------------------------------
+//
+// Everything below this line that touches the bus runs on the stepping
+// thread with s_mu released, or in open() and close() while there is no
+// thread.
+
+static bool set_rate(int axis, int hz) {
+    unsigned char lo, hi;
+    ms6_period_bytes(hz, 0, &lo, &hi);
+    if (!io->write(MS6_REG_PERIOD_LO(axis), lo)) {
+        return false;
+    }
+    int old = io->read(MS6_REG_PERIOD_HI(axis));
+    if (old < 0) {
+        return false;
+    }
+    ms6_period_bytes(hz, (unsigned char)old, &lo, &hi);
+    return io->write(MS6_REG_PERIOD_HI(axis), hi);
+}
+
+// The start-up the vendor firmware issues once: a reset, the run bit, each
+// motor's rate with the top bit of its period-high register, the run bit again.
+static bool chip_init(void) {
+    int v;
+    if (!io->write(MS6_REG_MODE, MS6_MODE_RESET) || !io->write(MS6_REG_MODE, MS6_MODE_ON)) {
+        return false;
+    }
+    io->sleep_ms(MS6_RESET_MS);
+    if ((v = io->read(MS6_REG_MODE)) < 0 || !io->write(MS6_REG_MODE, (unsigned char)(v | MS6_MODE_RUN))) {
+        return false;
+    }
+    for (int a = 0; a < MS6_AXES; a++) {
+        if (!set_rate(a, s_cfg.speed[a])) {
+            return false;
+        }
+        if ((v = io->read(MS6_REG_PERIOD_HI(a))) < 0 ||
+            !io->write(MS6_REG_PERIOD_HI(a), (unsigned char)(v | MS6_PERIOD_INIT))) {
+            return false;
+        }
+    }
+    return (v = io->read(MS6_REG_MODE)) >= 0 &&
+           io->write(MS6_REG_MODE, (unsigned char)(v | MS6_MODE_RUN));
+}
+
+// Both coil bits clear, confirmed by reading them back. Retried, because a
+// coil bit left set carries current until something clears it.
+static bool coil_rest(void) {
+    for (int i = 0; i < 20; i++) {
+        int ctrl = io->read(MS6_REG_CTRL);
+        if (ctrl >= 0 && !(ctrl & MS6_ICR_BITS)) {
+            return true;
+        }
+        if (ctrl < 0 || !io->write(MS6_REG_CTRL, ms6_ctrl_coil((unsigned char)ctrl, 0))) {
+            io->sleep_ms(10);
+        }
+    }
+    log_e("ms32006: the filter coil bits could not be confirmed clear; the coil may be "
+          "carrying current");
+    return false;
+}
+
+// The start-up, then the status registers, then the coil at rest. A chip that
+// answers on the bus is taken as usable: on the camera both status registers
+// read 0x00 at idle with the clock and without it, so only a move can show the
+// clock missing (a segment the chip takes and does not run).
+static enum Ms6Health chip_start(void) {
+    if (!chip_init()) {
+        return MS6_SILENT;
+    }
+    enum Ms6Health h = MS6_SILENT;
+    for (int i = 0; i < 5; i++) {
+        h = ms6_probe(io->read(MS6_REG_STATUS(MS6_PAN)), io->read(MS6_REG_STATUS(MS6_TILT)));
+        if (h != MS6_DORMANT) {
+            break;
+        }
+        io->sleep_ms(5);
+    }
+    int ctrl = io->read(MS6_REG_CTRL);
+    if (ctrl < 0) {
+        return MS6_SILENT;
+    }
+    if (ctrl & MS6_ICR_BITS) {
+        log_w("ms32006: a filter coil bit was found set (control register 0x%02x); cleared", ctrl);
+        if (!coil_rest()) {
+            return MS6_SILENT;
+        }
+    }
+    return h;
+}
+
+// One filter pulse. Only the coil bits change: a GO bit read here is written
+// back as it was.
+static bool coil_pulse(unsigned char coil) {
+    int ctrl = io->read(MS6_REG_CTRL);
+    if (ctrl < 0) {
+        return false;
+    }
+    bool set = io->write(MS6_REG_CTRL, ms6_ctrl_coil((unsigned char)ctrl, coil));
+    if (set) {
+        io->sleep_ms(MS6_ICR_PULSE_MS);
+    }
+    return coil_rest() && set;
+}
+
+// The vendor firmware writes the mode register and then the GO bit before
+// every start.
+static bool fire(int axis) {
+    int mode = io->read(MS6_REG_MODE);
+    if (mode < 0 || !io->write(MS6_REG_MODE, (unsigned char)(mode | MS6_MODE_ON | MS6_MODE_RUN))) {
+        return false;
+    }
+    int ctrl = io->read(MS6_REG_CTRL);
+    return ctrl >= 0 && io->write(MS6_REG_CTRL, ms6_ctrl_go((unsigned char)ctrl, axis));
+}
+
+enum Ran {
+    RAN_OK,      // the chip was seen running the count, and seen done
+    RAN_NOT,     // the chip took the writes and did not run: no reference clock
+    RAN_SILENT,  // a transfer failed
+    RAN_STUCK,   // still running long after the count should be done
+};
+
+// Whether the indexer of `axis` is busy: 1, 0, or -1 when it cannot be read.
+static int busy(int axis) {
+    int ctrl = io->read(MS6_REG_CTRL);
+    int st = io->read(MS6_REG_STATUS(axis));
+    if (ctrl < 0 || st < 0) {
+        return -1;
+    }
+    return (ctrl & MS6_GO(axis)) || ms6_status_running(st);
+}
+
+// Whether the core was last told the head is turning (sdk_ptz_motion), and
+// on which axis: -1 once both have moved, and for the calibration seek. Only the
+// step thread touches these. A start is reported from where the chip is first
+// seen running, never from the verb: a chip that takes a move and does not
+// run it has moved nothing, and nothing is reported.
+static bool s_told_moving = false;
+static int s_told_axis = MS6_PAN;
+
+static void tell_moving(int axis) {
+    if (!s_told_moving) {
+        s_told_moving = true;
+        s_told_axis = axis;
+        ptz_motion_report(1, axis, -1);
+    } else if (s_told_axis != axis) {
+        s_told_axis = -1;
+    }
+}
+
+static void tell_still(void) {
+    if (s_told_moving) {
+        s_told_moving = false;
+        ptz_motion_report(0, s_told_axis, -1);
+    }
+}
+
+// One counted segment, in the order the vendor firmware issues a move: a
+// zero-count arm and GO, then the rate, the count, the arm and GO again. A
+// GO written while the indexer is stepping is one of the things seen before
+// the chip latched up, so nothing is written unless it reads idle. The move
+// is reported to the core on `tell` (an axis, or -1) once it is seen running.
+static enum Ran run_segment(int axis, int dir_bit, Ms6Segment s, int tell) {
+    unsigned char rcount = MS6_REG_COUNT_LO(axis), rarm = MS6_REG_ARM(axis);
+    int b = busy(axis);
+    for (long long t0 = io->now_ms(); b == 1; b = busy(axis)) {
+        if (io->now_ms() - t0 > 1000) {
+            return RAN_STUCK;
+        }
+        io->sleep_ms(MS6_POLL_MS);
+    }
+    int before = io->read(MS6_REG_COUNTER(axis));
+    if (b < 0 || before < 0) {
+        return RAN_SILENT;
+    }
+
+    int arm;
+    if (!io->write(rcount, 0) || (arm = io->read(rarm)) < 0 ||
+        !io->write(rarm, ms6_arm_byte((unsigned char)arm, dir_bit, 0)) || !fire(axis) ||
+        !set_rate(axis, s.hz) ||
+        !io->write(rcount, ms6_count_lo(s.count)) || (arm = io->read(rarm)) < 0 ||
+        !io->write(rarm, ms6_arm_byte((unsigned char)arm, dir_bit, s.count)) || !fire(axis)) {
+        return RAN_SILENT;
+    }
+
+    // A chip with no clock reads its GO bit back clear at once, so the first
+    // look decides whether it runs. After that the count is left to finish,
+    // with four times its length and a second before it is called stuck.
+    long long t0 = io->now_ms();
+    long long eta = t0 + ms6_run_us(s.count, s.hz) / 1000;
+    long long deadline = t0 + 4 * (eta - t0) + 1000;
+    bool ran = false;
+    for (;;) {
+        b = busy(axis);
+        if (b < 0) {
+            return RAN_SILENT;
+        }
+        if (!b) {
+            break;
+        }
+        ran = true;
+        tell_moving(tell);
+        long long now = io->now_ms();
+        if (now >= deadline) {
+            return RAN_STUCK;
+        }
+        io->sleep_ms(eta - now > MS6_POLL_MS ? (long)(eta - now) : MS6_POLL_MS);
+    }
+    if (!ran) {
+        // Never seen busy. The step counter still tells a count that ended
+        // before the first look from one that never began: it ends on the low
+        // byte of the count, where a chip that did not run leaves it alone.
+        int after = io->read(MS6_REG_COUNTER(axis));
+        if (after < 0) {
+            return RAN_SILENT;
+        }
+        ran = after != before && after == ms6_count_lo(s.count);
+        if (ran) {
+            tell_moving(tell);
+        }
+    }
+    return ran ? RAN_OK : RAN_NOT;
+}
+
+// A segment did not run as asked: every move ends, and the chip is not
+// driven again until it is known to run. Under s_mu.
+static void fault_locked(int axis, enum Ran r) {
+    s_dir[MS6_PAN] = s_dir[MS6_TILT] = 0;
+    s_left[MS6_PAN] = s_left[MS6_TILT] = -1;
+    s_coil = 0;
+    switch (r) {
+    case RAN_NOT:
+        // Nothing moved, so the position stands.
+        s_health = MS6_DORMANT;
+        break;
+    case RAN_SILENT:
+        s_health = MS6_SILENT;
+        s_known[axis] = false;
+        break;
+    default:
+        s_health = MS6_STUCK;
+        s_known[axis] = false;
+        break;
+    }
+    log_e("ms32006: a %s move did not run as asked: the chip %s. %s", axis_name(axis),
+          ms6_health_text(s_health),
+          s_health == MS6_STUCK ? "It is left alone until majestic restarts"
+                                : "Every move is refused until it runs again");
+    s_probe_at = io->now_ms();
+}
+
+static bool seek_wanted(void) {
+    pthread_mutex_lock(&s_mu);
+    bool r = s_run != 0 && !s_calibrate_cancel && s_health == MS6_HEALTHY;
+    pthread_mutex_unlock(&s_mu);
+    return r;
+}
+
+// `steps` on one axis, unclamped, giving up if the plugin is being unloaded,
+// an operator sent a stop, or the chip did not run a segment. Without s_mu.
+static bool seek(int axis, int dir, int steps, int hz) {
+    for (int done = 0; done < steps;) {
+        if (!seek_wanted()) {
+            return false;
+        }
+        Ms6Segment s = ms6_plan(&s_cfg, axis, hz, done, steps - done);
+        enum Ran r = run_segment(axis, ms6_dir_bit(&s_cfg, axis, dir), s, -1);
+        if (r != RAN_OK) {
+            pthread_mutex_lock(&s_mu);
+            fault_locked(axis, r);
+            pthread_mutex_unlock(&s_mu);
+            return false;
+        }
+        done += s.count;
+    }
+    return true;
+}
+
+// Drive each axis in `which` into its stop at 0 (left, and down: tilt seeks
+// the bottom stop, the way gravity helps it), then to the middle of its
+// travel. The seek is one bounded run of the travel and an eighth more at the
+// calibration rate, so the stop is met once and not ground into. Called without
+// s_mu; marks each axis known as it is centred, and every axis it did not
+// finish lost.
+static void calibrate(const bool which[MS6_AXES]) {
+    log_i("ms32006: calibrating%s%s", which[MS6_PAN] ? " pan" : "", which[MS6_TILT] ? " tilt" : "");
+    bool ok = true;
+    for (int a = 0; a < MS6_AXES && ok; a++) {
+        if (which[a]) {
+            ok = seek(a, -1, ms6_calibrate_steps(s_cfg.travel[a]), ms6_calibrate_hz(&s_cfg, a));
+        }
+    }
+    for (int a = 0; a < MS6_AXES && ok; a++) {
+        if (!which[a]) {
+            continue;
+        }
+        ok = seek(a, 1, s_cfg.travel[a] / 2, s_cfg.speed[a]);
+        if (ok) {
+            pthread_mutex_lock(&s_mu);
+            s_pos[a] = s_cfg.travel[a] / 2;
+            s_known[a] = true;
+            pthread_mutex_unlock(&s_mu);
+        }
+    }
+    pthread_mutex_lock(&s_mu);
+    for (int a = 0; a < MS6_AXES; a++) {
+        if (which[a] && !s_known[a]) {
+            s_lost[a] = true;
+            log_w("ms32006: %s did not finish calibrating%s; it stays still until majestic "
+                  "restarts and calibrates it again",
+                  axis_name(a), s_calibrate_cancel ? " (stopped)" : "");
+        }
+    }
+    save_pos();   // an axis kept from the last run stays known whatever the seek did
+    if (ok) {
+        log_i("ms32006: calibrated, centred at %d/%d", s_pos[MS6_PAN], s_pos[MS6_TILT]);
+    }
+    pthread_mutex_unlock(&s_mu);
+}
+
+static void *step_thread(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&s_mu);
+    if (s_cfg.restore && restore_pos()) {
+        log_i("ms32006: position %d/%d kept from the last run (-1: not known)",
+              s_known[MS6_PAN] ? s_pos[MS6_PAN] : -1, s_known[MS6_TILT] ? s_pos[MS6_TILT] : -1);
+    }
+    bool which[MS6_AXES];
+    bool any = false;
+    for (int a = 0; a < MS6_AXES; a++) {
+        which[a] = s_cfg.calibrate && limited(a) && !s_known[a];
+        any = any || which[a];
+    }
+    if (any) {
+        forget_saved_pos();   // the seek moves the head; the file comes back after it
+        s_calibrating = true;
+        s_calibrate_cancel = false;
+        pthread_mutex_unlock(&s_mu);
+        calibrate(which);
+        tell_still();
+        pthread_mutex_lock(&s_mu);
+        s_calibrating = false;
+    }
+    s_starting = false;
+    while (s_run) {
+        if (s_probe_wanted) {
+            // A verb was refused because the chip does not run. Start it up
+            // again and look, so a clock that came back is noticed.
+            s_probe_wanted = false;
+            bool due = (s_health == MS6_DORMANT || s_health == MS6_SILENT) &&
+                       io->now_ms() - s_probe_at >= MS6_PROBE_MS;
+            if (due) {
+                pthread_mutex_unlock(&s_mu);
+                enum Ms6Health h = chip_start();
+                pthread_mutex_lock(&s_mu);
+                s_probe_at = io->now_ms();
+                if (h == MS6_HEALTHY) {
+                    s_health = h;
+                    log_i("ms32006: the chip runs again");
+                }
+            }
+            continue;
+        }
+        if (s_coil && s_health == MS6_HEALTHY) {
+            unsigned char coil = s_coil;
+            s_coil = 0;
+            pthread_mutex_unlock(&s_mu);
+            bool ok = coil_pulse(coil);
+            pthread_mutex_lock(&s_mu);
+            if (!ok) {
+                s_health = MS6_SILENT;
+                s_probe_at = io->now_ms();
+                log_e("ms32006: the chip stopped answering during a filter pulse");
+            }
+            continue;
+        }
+        if (!s_dir[s_cur] && s_dir[!s_cur]) {
+            s_cur = !s_cur;
+        }
+        int axis = s_cur;
+        int dir = s_dir[axis];
+        if (!dir || s_health != MS6_HEALTHY) {
+            if (s_told_moving) {
+                // The head has stopped. Said outside s_mu, then the loop
+                // looks again: a new verb may have arrived meanwhile.
+                pthread_mutex_unlock(&s_mu);
+                tell_still();
+                pthread_mutex_lock(&s_mu);
+                continue;
+            }
+            if (s_dirty) {
+                save_pos();
+                s_dirty = false;
+            }
+            pthread_cond_wait(&s_cv, &s_mu);
+            continue;
+        }
+        int left = s_left[axis];
+        if (s_known[axis]) {
+            // A move toward a known stop is a count of the room that is left,
+            // so the ramp brings the head down before the limit.
+            int travel = s_cfg.travel[axis];
+            left = ms6_clamp(s_pos[axis], dir, left > 0 ? left : travel, travel);
+            if (left == 0) {
+                bool *said = &s_limit_said[axis][dir > 0];
+                if (!*said) {
+                    log_i("ms32006: %s at its limit", axis_name(axis));
+                    *said = true;
+                }
+                s_dir[axis] = 0;
+                s_left[axis] = -1;
+                continue;
+            }
+        }
+        Ms6Segment seg = ms6_plan(&s_cfg, axis, ms6_speed_hz(&s_cfg, axis, s_speed[axis]),
+                                  s_done[axis], left);
+        unsigned gen = s_gen[axis];
+        s_limit_said[axis][dir < 0] = false;
+        forget_saved_pos();
+        pthread_mutex_unlock(&s_mu);
+        enum Ran r = run_segment(axis, ms6_dir_bit(&s_cfg, axis, dir), seg, axis);
+        pthread_mutex_lock(&s_mu);
+        if (r != RAN_OK) {
+            fault_locked(axis, r);
+            continue;
+        }
+        if (s_known[axis]) {
+            s_pos[axis] += dir * seg.count;
+            s_dirty = true;
+        }
+        if (s_dir[axis] == dir) {
+            s_done[axis] += seg.count;   // the same move, further up its ramp
+        }
+        if (s_left[axis] > 0 && gen == s_gen[axis]) {
+            s_left[axis] -= seg.count;
+            if (s_left[axis] <= 0) {
+                s_dir[axis] = 0;   // counted out: this axis stops here
+                s_left[axis] = -1;
+            }
+        }
+    }
+    if (s_dirty) {
+        save_pos();
+        s_dirty = false;
+    }
+    pthread_mutex_unlock(&s_mu);
+    tell_still();   // shut down mid-move: the head stops with the thread
+    return NULL;
+}
+
+// ---- the actuator -----------------------------------------------------------
+
+// The open found no chip that runs. Said once per reason, then quiet until
+// it changes: motion.c retries the open on every request.
+static void refuse(enum Ms6Health why) {
+    if (!s_refused || s_refused_why != why) {
+        log_e("ms32006: the chip at %s 0x%02x %s%s", s_cfg.device, s_cfg.address,
+              ms6_health_text(why),
+              why == MS6_DORMANT ? ". The SoC provides that clock (pin function and gate), "
+                                   "and nothing moves until it does"
+                                 : "");
+    }
+    s_refused = true;
+    s_refused_why = why;
+    s_refused_at = io->now_ms();
+}
+
+static bool ms6_open(void) {
+    pthread_mutex_lock(&s_mu);
+    if (s_open) {
+        pthread_mutex_unlock(&s_mu);
+        return true;
+    }
+    if (s_refused && io->now_ms() - s_refused_at < MS6_PROBE_MS) {
+        pthread_mutex_unlock(&s_mu);
+        return false;
+    }
+    load_config();
+    if (!io->open(s_cfg.device, s_cfg.address)) {
+        refuse(MS6_SILENT);
+        pthread_mutex_unlock(&s_mu);
+        return false;
+    }
+    enum Ms6Health h = chip_start();
+    if (h != MS6_HEALTHY) {
+        io->close();
+        refuse(h);
+        pthread_mutex_unlock(&s_mu);
+        return false;
+    }
+    if (s_refused) {
+        log_i("ms32006: the chip at %s 0x%02x runs now", s_cfg.device, s_cfg.address);
+        s_refused = false;
+    }
+    // Where the head is is learned again on every open, from the saved
+    // position or a seek, against the travel just loaded.
+    for (int a = 0; a < MS6_AXES; a++) {
+        s_known[a] = s_lost[a] = false;
+        s_dir[a] = s_done[a] = 0;
+        s_left[a] = -1;
+    }
+    memset(s_limit_said, 0, sizeof s_limit_said);
+    s_coil = 0;
+    s_health = MS6_HEALTHY;
+    s_probe_wanted = false;
+    s_dirty = s_pos_saved = false;
+    s_run = 1;
+    s_starting = true;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 0x10000);
+    int rc = pthread_create(&s_thread, &attr, step_thread, NULL);
+    pthread_attr_destroy(&attr);
+    if (rc) {
+        log_e("ms32006: cannot start the stepping thread: %s", strerror(rc));
+        s_run = 0;
+        s_starting = false;
+        io->close();
+        pthread_mutex_unlock(&s_mu);
+        return false;
+    }
+    s_thread_valid = true;
+    s_open = true;
+    pthread_mutex_unlock(&s_mu);
+    return true;
+}
+
+static void ms6_close(void) {
+    pthread_mutex_lock(&s_mu);
+    s_dir[MS6_PAN] = s_dir[MS6_TILT] = 0;
+    s_run = 0;
+    pthread_cond_signal(&s_cv);
+    bool join = s_thread_valid;
+    pthread_t t = s_thread;
+    s_thread_valid = false;
+    pthread_mutex_unlock(&s_mu);
+    if (join) {
+        pthread_join(t, NULL);   // the thread finishes its segment or its pulse, then saves
+    }
+    pthread_mutex_lock(&s_mu);
+    if (s_open) {
+        coil_rest();   // whatever happened, the coil is not left carrying current
+        io->close();
+        s_open = false;
+    }
+    pthread_mutex_unlock(&s_mu);
+}
+
+// Whether a verb other than stop can be taken at all right now. A chip that
+// does not run is asked again in the background, so the refusal ends once
+// its clock is back. Under s_mu.
+static bool usable_locked(void) {
+    if (!s_open || s_starting || s_calibrating) {
+        return false;
+    }
+    if (s_health != MS6_HEALTHY) {
+        s_probe_wanted = true;
+        pthread_cond_signal(&s_cv);
+        return false;
+    }
+    return true;
+}
+
+// Arm a direction (steps < 0: until stopped) or a counted move. A counted
+// move leaves a count still running on the other axis alone, and the two run
+// one after the other; anything else replaces what both axes were doing.
+// Under s_mu; false when the verb has nowhere to go.
+static bool arm_locked(enum PtzVerb v, int speed, int steps) {
+    int axis, dir;
+    if (!ms6_verb_axis(v, &axis, &dir) || !usable_locked() || s_lost[axis]) {
+        return false;
+    }
+    int other = !axis;
+    if (!(steps > 0 && s_dir[other] && s_left[other] > 0)) {
+        s_dir[other] = 0;
+        s_left[other] = -1;
+    }
+    if (s_dir[axis] != dir) {
+        s_done[axis] = 0;   // from rest, or turned round: the ramp starts over
+    }
+    s_dir[axis] = dir;
+    s_left[axis] = steps > 0 ? steps : -1;
+    s_speed[axis] = speed;
+    s_gen[axis]++;
+    return true;
+}
+
+static bool ms6_emit(enum PtzVerb v, int speed) {
+    pthread_mutex_lock(&s_mu);
+    bool ok = true;
+    if (v == PTZ_STOP) {
+        s_dir[MS6_PAN] = s_dir[MS6_TILT] = 0;
+        s_left[MS6_PAN] = s_left[MS6_TILT] = -1;
+        if (s_calibrating) {
+            s_calibrate_cancel = true;   // a stop stops the seek too
+        }
+    } else if (v == PTZ_DAY || v == PTZ_NIGHT) {
+        // The filter verb takes the wire as any verb does, so it ends the
+        // move in progress. The pulse then runs to its end: a stop does not
+        // cut it short, which could leave the filter halfway.
+        ok = usable_locked();
+        if (ok) {
+            s_dir[MS6_PAN] = s_dir[MS6_TILT] = 0;
+            s_left[MS6_PAN] = s_left[MS6_TILT] = -1;
+            s_coil = v == PTZ_DAY ? MS6_ICR_DAY : MS6_ICR_NIGHT;
+        }
+    } else {
+        ok = arm_locked(v, speed, -1);
+    }
+    pthread_cond_signal(&s_cv);   // wake the stepping thread; never blocks
+    pthread_mutex_unlock(&s_mu);
+    return ok;
+}
+
+static bool ms6_move_steps(enum PtzVerb v, int steps, int speed) {
+    pthread_mutex_lock(&s_mu);
+    bool ok = steps > 0 && arm_locked(v, speed, steps);
+    if (ok) {
+        pthread_cond_signal(&s_cv);
+    }
+    pthread_mutex_unlock(&s_mu);
+    return ok;
+}
+
+static long ms6_step_time(enum PtzVerb v, int speed) {
+    int axis, dir;
+    pthread_mutex_lock(&s_mu);
+    long ms = ms6_verb_axis(v, &axis, &dir) ? ms6_step_ms(&s_cfg, axis, speed) : 0;
+    pthread_mutex_unlock(&s_mu);
+    return ms;
+}
+
+// Known on an axis that has a travel and a position counted from a seek or
+// kept from the last run, and never mid-seek. While the head turns it is the
+// count at the end of the last segment, at most MS6_SEGMENT_MS old.
+static bool ms6_position(double *pan, double *tilt, bool *pan_known, bool *tilt_known) {
+    pthread_mutex_lock(&s_mu);
+    *pan_known = s_open && !s_calibrating && limited(MS6_PAN) && s_known[MS6_PAN];
+    *tilt_known = s_open && !s_calibrating && limited(MS6_TILT) && s_known[MS6_TILT];
+    if (*pan_known) {
+        *pan = ms6_norm_pos(&s_cfg, MS6_PAN, s_pos[MS6_PAN]);
+    }
+    if (*tilt_known) {
+        *tilt = ms6_norm_pos(&s_cfg, MS6_TILT, s_pos[MS6_TILT]);
+    }
+    pthread_mutex_unlock(&s_mu);
+    return *pan_known || *tilt_known;
+}
+
+static bool ms6_has(enum PtzVerb v) {
+    int axis, dir;
+    return v == PTZ_STOP || v == PTZ_DAY || v == PTZ_NIGHT || ms6_verb_axis(v, &axis, &dir);
+}
+
+static bool ms6_admits(enum PtzVerb v) {
+    int axis, dir;
+    if (v == PTZ_STOP) {
+        return true;
+    }
+    pthread_mutex_lock(&s_mu);
+    bool ok = usable_locked() && !(ms6_verb_axis(v, &axis, &dir) && s_lost[axis]);
+    pthread_mutex_unlock(&s_mu);
+    return ok;
+}
+
+static const char *ms6_proto_name(void) { return "ms32006"; }
+static bool ms6_wake_noop(void) { return true; }   // nothing to wake
+static int ms6_fd_none(void) { return -1; }        // no UART, so no zoom reader
+
+const Actuator act_ms32006 = {
+    .name = "ms32006",
+    .reports_motion = true,
+    .honours_speed = true,
+    .proto_name = ms6_proto_name,
+    .open = ms6_open,
+    .close = ms6_close,
+    .emit = ms6_emit,
+    .move_steps = ms6_move_steps,
+    .step_ms = ms6_step_time,
+    // No frame_steps. The one measurement there is (steps to centre a point,
+    // at the wide end of a zoom lens) is a cubic in the offset, about 10 %
+    // off a straight line at the edge of the frame, and it holds at one
+    // magnification only. A zoom on this head's camera is a separate lens
+    // whose magnification this backend never learns, so a fixed figure would
+    // send a client's centring moves wide whenever the lens is zoomed in.
+    .position = ms6_position,
+    .has = ms6_has,
+    .admits = ms6_admits,
+    .wake_blob = ms6_wake_noop,
+    .wake = ms6_wake_noop,
+    .fd = ms6_fd_none,
+    .derives_mag = false,   // no zoom, so no magnification from anywhere
+};

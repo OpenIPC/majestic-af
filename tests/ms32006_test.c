@@ -1,0 +1,825 @@
+// The MS32006 backend, pinned. The first suite is its pure logic: the register
+// bytes, the ramp, the clamp and the board file. The second runs the backend
+// itself, stepping thread and all, against the register model in
+// tests/ms32006_fake.c: the bytes of the start-up and of a move as the vendor
+// firmware writes them, the coil bits a GO must keep, the ramp, stops, counted
+// moves, the position, the filter pulse, a chip with no reference clock, and
+// a close while the head turns.
+
+#include <greatest.h>
+
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "act_ms32006.h"
+#include "actuator.h"
+#include "ms32006_fake.h"
+#include <majestic/log.h>
+
+extern const Actuator act_ms32006;
+#define ACT act_ms32006
+
+// ---- the core, stubbed ----------------------------------------------------
+
+static pthread_mutex_t t_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    int moving, axis;
+} rep[256];
+static int rep_n;
+static char logbuf[16384];
+
+void ptz_motion_report(int moving, int axis, long upper_ms) {
+    (void)upper_ms;
+    pthread_mutex_lock(&t_mu);
+    if (rep_n < 256) {
+        rep[rep_n].moving = moving;
+        rep[rep_n].axis = axis;
+        rep_n++;
+    }
+    pthread_mutex_unlock(&t_mu);
+}
+
+void log_log(enum LogType level, const char *file, int line, const char *func,
+             const char *fmt, ...) {
+    (void)level, (void)file, (void)line, (void)func;
+    pthread_mutex_lock(&t_mu);
+    size_t used = strlen(logbuf);
+    if (used + 2 < sizeof logbuf) {
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(logbuf + used, sizeof logbuf - used - 1, fmt, ap);
+        va_end(ap);
+        strcat(logbuf, "\n");
+    }
+    pthread_mutex_unlock(&t_mu);
+}
+
+static int reports(void) {
+    pthread_mutex_lock(&t_mu);
+    int n = rep_n;
+    pthread_mutex_unlock(&t_mu);
+    return n;
+}
+
+static bool logged(const char *s) {
+    pthread_mutex_lock(&t_mu);
+    bool r = strstr(logbuf, s) != NULL;
+    pthread_mutex_unlock(&t_mu);
+    return r;
+}
+
+// ---- the calculation unit -------------------------------------------------
+
+// The period bytes the vendor firmware writes for its three rates.
+TEST period_bytes_are_the_vendor_ones(void) {
+    unsigned char lo, hi;
+    ms6_period_bytes(600, 0x80, &lo, &hi);
+    ASSERT_EQ(0xC3, lo);
+    ASSERT_EQ(0x80, hi);
+    ms6_period_bytes(1200, 0x80, &lo, &hi);
+    ASSERT_EQ(0x61, lo);
+    ASSERT_EQ(0x80, hi);
+    ms6_period_bytes(400, 0x80, &lo, &hi);
+    ASSERT_EQ(0x24, lo);
+    ASSERT_EQ(0x81, hi);
+    ms6_period_bytes(400, 0x7F, &lo, &hi);   // the top two bits as found, the rest the period
+    ASSERT_EQ(0x41, hi);
+    ASSERT_EQ(195, ms6_period(600));
+    ASSERT_EQ(MS6_PERIOD_MAX, ms6_period(1));
+    // 120 steps at 600: 120 periods of 195 x 128 clocks at 15 MHz.
+    ASSERT_EQ(199680, ms6_run_us(120, 600));
+    PASS();
+}
+
+TEST arm_and_control_bytes(void) {
+    ASSERT_EQ(0xC0, ms6_arm_byte(0, 1, 120));
+    ASSERT_EQ(0x78, ms6_count_lo(120));
+    // The count has twelve bits, and bits 5..4 are kept as read.
+    ASSERT_EQ(0x80 | 0x02, ms6_arm_byte(0, 0, 0x1234));
+    ASSERT_EQ(0x80 | 0x30 | 0x0F, ms6_arm_byte(0xFF & ~0xC0, 0, 0x0FFF));
+    ASSERT_EQ(0x34, ms6_count_lo(0x1234));
+    ASSERT_EQ(0x80, ms6_arm_byte(0, 0, 0));
+    // A GO adds its bit to what was read, coil bits included.
+    ASSERT_EQ(0x88, ms6_ctrl_go(0x08, MS6_PAN));
+    ASSERT_EQ(0x44, ms6_ctrl_go(0x04, MS6_TILT));
+    // A coil write changes the coil bits only, and never sets both.
+    ASSERT_EQ(0x88, ms6_ctrl_coil(0x84, MS6_ICR_DAY));
+    ASSERT_EQ(0x44, ms6_ctrl_coil(0x48, MS6_ICR_NIGHT));
+    ASSERT_EQ(0x40, ms6_ctrl_coil(0x4C, 0));
+    ASSERT_EQ(0x00, ms6_ctrl_coil(0x08, MS6_ICR_BITS));
+    PASS();
+}
+
+// Pan direction bit 1 turns the head left, tilt direction bit 1 turns it up.
+TEST verbs_axes_and_direction_bits(void) {
+    Ms6Config c;
+    ms6_config_defaults(&c);
+    int axis, dir;
+    ASSERT(ms6_verb_axis(PTZ_LEFT, &axis, &dir));
+    ASSERT_EQ(MS6_PAN, axis);
+    ASSERT_EQ(-1, dir);
+    ASSERT_EQ(1, ms6_dir_bit(&c, axis, dir));
+    ASSERT(ms6_verb_axis(PTZ_RIGHT, &axis, &dir));
+    ASSERT_EQ(0, ms6_dir_bit(&c, axis, dir));
+    ASSERT(ms6_verb_axis(PTZ_UP, &axis, &dir));
+    ASSERT_EQ(MS6_TILT, axis);
+    ASSERT_EQ(1, dir);
+    ASSERT_EQ(1, ms6_dir_bit(&c, axis, dir));
+    ASSERT(ms6_verb_axis(PTZ_DOWN, &axis, &dir));
+    ASSERT_EQ(0, ms6_dir_bit(&c, axis, dir));
+    ASSERT_FALSE(ms6_verb_axis(PTZ_UPLEFT, &axis, &dir));
+    ASSERT_FALSE(ms6_verb_axis(PTZ_STOP, &axis, &dir));
+    ASSERT_FALSE(ms6_verb_axis(PTZ_TELE, &axis, &dir));
+    ASSERT_FALSE(ms6_verb_axis(PTZ_DAY, &axis, &dir));
+    PASS();
+}
+
+TEST speed_scales_the_top_rate(void) {
+    Ms6Config c;
+    ms6_config_defaults(&c);
+    ASSERT_EQ(600, ms6_speed_hz(&c, MS6_PAN, 0));
+    ASSERT_EQ(600, ms6_speed_hz(&c, MS6_PAN, 63));
+    ASSERT_EQ(304, ms6_speed_hz(&c, MS6_PAN, 32));
+    ASSERT_EQ(MS6_SPEED_MIN, ms6_speed_hz(&c, MS6_PAN, 1));
+    // A step at the slowest rate the ramp gives the move sizes its deadline.
+    ASSERT_EQ(3, ms6_step_ms(&c, MS6_PAN, 0));
+    ASSERT_EQ(4, ms6_step_ms(&c, MS6_PAN, 32));
+    PASS();
+}
+
+// A move starts at start_speed, climbs over ramp_steps, and a counted one
+// comes back down before its end. No segment is so short that it could end
+// before the first look at the chip.
+TEST the_ramp(void) {
+    Ms6Config c;
+    ms6_config_defaults(&c);
+    Ms6Segment s = ms6_plan(&c, MS6_TILT, 600, 0, -1);
+    ASSERT_EQ(350, s.hz);
+    ASSERT_EQ(87, s.count);
+    s = ms6_plan(&c, MS6_TILT, 600, 300, -1);
+    ASSERT_EQ(475, s.hz);
+    s = ms6_plan(&c, MS6_TILT, 600, 600, -1);
+    ASSERT_EQ(600, s.hz);
+    ASSERT_EQ(150, s.count);
+    s = ms6_plan(&c, MS6_TILT, 600, 5000, 100);   // near the end of a count
+    ASSERT(s.hz < 400);
+    ASSERT(s.count <= 100);
+    s = ms6_plan(&c, MS6_TILT, 600, 5000, 2);
+    ASSERT_EQ(2, s.count);
+    ASSERT(ms6_run_us(s.count, s.hz) >= MS6_SEEN_MS * 1000);
+    s = ms6_plan(&c, MS6_TILT, 300, 0, -1);   // under the start rate: no ramp at all
+    ASSERT_EQ(300, s.hz);
+    ASSERT_EQ(0, ms6_plan(&c, MS6_TILT, 600, 0, 0).count);
+    c.ramp_steps = 0;
+    ASSERT_EQ(600, ms6_plan(&c, MS6_TILT, 600, 0, -1).hz);
+    PASS();
+}
+
+TEST clamp_position_and_calibration_arithmetic(void) {
+    Ms6Config c;
+    ms6_config_defaults(&c);
+    c.travel[MS6_PAN] = 7360;
+    c.travel[MS6_TILT] = 1240;
+    ASSERT_EQ(100, ms6_clamp(100, -1, 1000, 7360));
+    ASSERT_EQ(0, ms6_clamp(0, -1, 1000, 7360));
+    ASSERT_EQ(1000, ms6_clamp(0, 1, 1000, 7360));
+    ASSERT_EQ(60, ms6_clamp(7300, 1, 1000, 7360));
+    ASSERT_EQ(1000, ms6_clamp(0, -1, 1000, 0));   // no travel: no limit
+    ASSERT_EQ(8288, ms6_calibrate_steps(7360));
+    ASSERT_EQ(0, ms6_calibrate_steps(0));
+    ASSERT_EQ(-1.0, ms6_norm_pos(&c, MS6_PAN, 0));
+    ASSERT_EQ(0.0, ms6_norm_pos(&c, MS6_PAN, 3680));
+    ASSERT_EQ(1.0, ms6_norm_pos(&c, MS6_TILT, 1240));
+    int pos[MS6_AXES];
+    bool known[MS6_AXES];
+    ASSERT_EQ(2, ms6_parse_pos(&c, "3680 620\n", pos, known));
+    ASSERT_EQ(3680, pos[MS6_PAN]);
+    ASSERT_EQ(1, ms6_parse_pos(&c, "-1 620\n", pos, known));
+    ASSERT_FALSE(known[MS6_PAN]);
+    ASSERT(known[MS6_TILT]);
+    ASSERT_EQ(0, ms6_parse_pos(&c, "9000 2000\n", pos, known));
+    ASSERT_EQ(0, ms6_parse_pos(&c, "rubbish\n", pos, known));
+    c.travel[MS6_TILT] = 0;
+    ASSERT_EQ(1, ms6_parse_pos(&c, "3680 620\n", pos, known));   // no travel, nothing to vouch for
+    PASS();
+}
+
+// No file: the chip where the one known board has it, no travel, no calibration.
+TEST the_board_file(void) {
+    Ms6Config c;
+    ms6_config_defaults(&c);
+    ASSERT_STR_EQ("/dev/i2c-2", c.device);
+    ASSERT_EQ(0x10, c.address);
+    ASSERT_EQ(0, c.travel[MS6_PAN]);
+    ASSERT_FALSE(c.calibrate);
+    ASSERT(c.restore);
+    ASSERT(ms6_config_line(&c, "# a comment"));
+    ASSERT(ms6_config_line(&c, ""));
+    ASSERT(ms6_config_line(&c, "device = /dev/i2c-1"));
+    ASSERT(ms6_config_line(&c, "address=0x11"));
+    ASSERT(ms6_config_line(&c, "pan_travel=18000"));
+    ASSERT(ms6_config_line(&c, "tilt_travel=3000"));
+    ASSERT(ms6_config_line(&c, "pan_left=0"));
+    ASSERT(ms6_config_line(&c, "tilt_speed=500"));
+    ASSERT(ms6_config_line(&c, "calibrate=1"));
+    ASSERT(ms6_config_line(&c, "restore=0"));
+    ASSERT(ms6_config_line(&c, "pos_file=/mnt/mtd/ms32006.pos"));
+    ASSERT_STR_EQ("/dev/i2c-1", c.device);
+    ASSERT_EQ(0x11, c.address);
+    ASSERT_EQ(18000, c.travel[MS6_PAN]);
+    ASSERT_EQ(3000, c.travel[MS6_TILT]);
+    ASSERT_EQ(0, c.left_bit);
+    ASSERT_EQ(500, c.speed[MS6_TILT]);
+    ASSERT(c.calibrate);
+    ASSERT_FALSE(c.restore);
+    ASSERT_STR_EQ("/mnt/mtd/ms32006.pos", c.pos_file);
+    // Refused, and the config left as it was.
+    ASSERT_FALSE(ms6_config_line(&c, "pan_speed=5000"));
+    ASSERT_FALSE(ms6_config_line(&c, "tilt_travel=-1"));
+    ASSERT_FALSE(ms6_config_line(&c, "device=i2c-2"));
+    ASSERT_FALSE(ms6_config_line(&c, "frobnicate=1"));
+    ASSERT_FALSE(ms6_config_line(&c, "calibrate"));
+    ASSERT_EQ(3000, c.travel[MS6_TILT]);
+    PASS();
+}
+
+TEST what_the_status_says(void) {
+    ASSERT_EQ(MS6_HEALTHY, ms6_probe(0x80, 0x80));
+    ASSERT_EQ(MS6_HEALTHY, ms6_probe(0x00, 0x00));
+    ASSERT_EQ(MS6_SILENT, ms6_probe(-1, 0x80));
+    ASSERT(ms6_status_running(0x90));
+    ASSERT_FALSE(ms6_status_running(0x80));
+    ASSERT(strstr(ms6_health_text(MS6_DORMANT), "no 15 MHz reference clock") != NULL);
+    PASS();
+}
+
+SUITE(ms32006_calc_suite) {
+    RUN_TEST(period_bytes_are_the_vendor_ones);
+    RUN_TEST(arm_and_control_bytes);
+    RUN_TEST(verbs_axes_and_direction_bits);
+    RUN_TEST(speed_scales_the_top_rate);
+    RUN_TEST(the_ramp);
+    RUN_TEST(clamp_position_and_calibration_arithmetic);
+    RUN_TEST(the_board_file);
+    RUN_TEST(what_the_status_says);
+}
+
+// ---- the backend on the model ---------------------------------------------
+
+#define TRAVEL "pan_travel=7360\ntilt_travel=1240\n"
+
+static void write_file(const char *path, const char *text) {
+    if (!text) {
+        unlink(path);
+        return;
+    }
+    FILE *f = fopen(path, "w");
+    if (f) {
+        fputs(text, f);
+        fclose(f);
+    }
+}
+
+static bool read_pos(int *pan, int *tilt) {
+    FILE *f = fopen(MS6_POS_PATH, "r");
+    if (!f) {
+        return false;
+    }
+    bool ok = fscanf(f, "%d %d", pan, tilt) == 2;
+    fclose(f);
+    return ok;
+}
+
+// A fresh chip and a fresh core, with `board` as the board file (NULL: none)
+// and `saved` as the position the last run left (NULL: none).
+static void setup(const char *board, const char *saved) {
+    ACT.close();
+    fake_reset();
+    ms32006_set_io(&fake_io);
+    pthread_mutex_lock(&t_mu);
+    rep_n = 0;
+    logbuf[0] = 0;
+    pthread_mutex_unlock(&t_mu);
+    write_file(MS6_CONF_PATH, board);
+    write_file(MS6_POS_PATH, saved);
+}
+
+// Until the stepping thread waits for work: the model's clock moves on every
+// transfer and every sleep, and stands still only while nothing touches it.
+static void wait_idle(void) {
+    long long last = -1;
+    int still = 0;
+    for (int i = 0; i < 40000 && still < 100; i++) {
+        long long now = fake_now_us();
+        still = now == last ? still + 1 : 0;
+        last = now;
+        usleep(500);
+    }
+}
+
+static bool open_idle(void) {
+    bool ok = ACT.open();
+    wait_idle();
+    return ok;
+}
+
+static void do_stop(void) { ACT.emit(PTZ_STOP, 0); }
+static void do_night(void) { ACT.emit(PTZ_NIGHT, 0); }
+
+// The writes from `from` on must be exactly `want` (pairs of register, value).
+static int writes_match(int from, const unsigned char (*want)[2], int n) {
+    if (fake_writes() - from < n) {
+        return -2;
+    }
+    for (int i = 0; i < n; i++) {
+        FakeWrite w = fake_write_at(from + i);
+        if (w.reg != want[i][0] || w.val != want[i][1]) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+TEST open_issues_the_vendor_start_up(void) {
+    setup(TRAVEL, NULL);
+    ASSERT(open_idle());
+    ASSERT_STR_EQ("/dev/i2c-2", fake_device());
+    ASSERT_EQ(0x10, fake_address());
+    static const unsigned char want[][2] = {
+        {0x00, 0x00}, {0x00, 0x01}, {0x00, 0x81}, {0x01, 0xC3}, {0x02, 0x80},
+        {0x02, 0x80}, {0x05, 0xC3}, {0x06, 0x80}, {0x06, 0x80}, {0x00, 0x81},
+    };
+    ASSERT_EQ(-1, writes_match(0, want, 10));
+    ASSERT(fake_write_at(2).us - fake_write_at(1).us >= MS6_RESET_MS * 1000);
+    // Nothing else: no calibration unless the board asks, so no move at open.
+    ASSERT_EQ(10, fake_writes());
+    ASSERT_EQ(0, fake_runs());
+    bool pk, tk;
+    double p, t;
+    ASSERT_FALSE(ACT.position(&p, &t, &pk, &tk));
+    PASS();
+}
+
+// A coil bit found set at start is cleared: nothing is left carrying current.
+TEST open_clears_a_coil_bit_left_set(void) {
+    setup(TRAVEL, NULL);
+    fake_poke(MS6_REG_CTRL, MS6_ICR_NIGHT);
+    ASSERT(open_idle());
+    ASSERT_EQ(0, fake_reg(MS6_REG_CTRL) & MS6_ICR_BITS);
+    PASS();
+}
+
+// 120 steps left at 600 with no ramp: the zero-count move first, then the
+// count, in the order and with the bytes of the stock firmware's trace.
+TEST a_move_writes_the_vendor_sequence(void) {
+    setup(TRAVEL "ramp_steps=0\n", "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_forget();
+    ASSERT(ACT.move_steps(PTZ_LEFT, 120, 0));
+    wait_idle();
+    static const unsigned char want[][2] = {
+        {0x03, 0x00}, {0x04, 0xC0}, {0x00, 0x81}, {0x09, 0x80}, {0x01, 0xC3},
+        {0x02, 0x80}, {0x03, 0x78}, {0x04, 0xC0}, {0x00, 0x81}, {0x09, 0x80},
+    };
+    ASSERT_EQ(-1, writes_match(0, want, 10));
+    ASSERT_EQ(10, fake_writes());
+    ASSERT_EQ(1, fake_runs());
+    ASSERT_EQ(3560, fake_head(MS6_PAN));
+    int pan, tilt;
+    ASSERT(read_pos(&pan, &tilt));
+    ASSERT_EQ(3560, pan);
+    ASSERT_EQ(620, tilt);
+    // The start was told from where the chip was seen running, then the stop.
+    ASSERT_EQ(2, reports());
+    ASSERT_EQ(1, rep[0].moving);
+    ASSERT_EQ(MS6_PAN, rep[0].axis);
+    ASSERT_EQ(0, rep[1].moving);
+    PASS();
+}
+
+// Tilt fires with its own GO bit, and every GO write keeps the coil bits as
+// they were read.
+TEST go_keeps_the_coil_bits(void) {
+    setup(TRAVEL "ramp_steps=0\n", "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_poke(MS6_REG_CTRL, MS6_ICR_NIGHT);
+    fake_forget();
+    ASSERT(ACT.move_steps(PTZ_UP, 60, 0));
+    wait_idle();
+    int gos = 0;
+    for (int i = 0; i < fake_writes(); i++) {
+        FakeWrite w = fake_write_at(i);
+        if (w.reg == MS6_REG_CTRL) {
+            ASSERT_EQ(MS6_ICR_NIGHT, w.val & MS6_ICR_BITS);
+            ASSERT_EQ(MS6_GO(MS6_TILT), w.val & 0xC0);
+            gos++;
+        }
+    }
+    ASSERT_EQ(2, gos);
+    ASSERT_EQ(680, fake_head(MS6_TILT));
+    PASS();
+}
+
+// Tilt up from rest starts slow and climbs. The model's motor stalls from rest
+// above 400 and on a jump of more than 150 steps per second; it never does.
+TEST tilt_up_ramps_from_a_slow_start(void) {
+    setup("pan_travel=7360\ntilt_travel=3000\n", "3680 0\n");
+    fake_place(3680, 0);
+    fake_stall_above(MS6_TILT, 400);
+    ASSERT(open_idle());
+    fake_forget();
+    ASSERT(ACT.move_steps(PTZ_UP, 2000, 0));
+    wait_idle();
+    ASSERT(fake_runs() > 4);
+    int top = 0, prev = 0;
+    for (int i = 0; i < fake_runs(); i++) {
+        FakeRun r = fake_run_at(i);
+        int hz = fake_run_hz(r);
+        ASSERT_EQ(MS6_TILT, r.axis);
+        ASSERT_EQ(1, r.dir_bit);
+        ASSERT_FALSE(r.stalled);
+        if (i == 0) {
+            ASSERT(hz <= 360);
+        } else {
+            ASSERT(hz - prev <= 150);
+        }
+        prev = hz;
+        top = hz > top ? hz : top;
+    }
+    ASSERT(top >= 590);
+    ASSERT(fake_run_hz(fake_run_at(fake_runs() - 1)) < 450);   // and slows before the end
+    ASSERT_EQ(2000, fake_head(MS6_TILT));
+    PASS();
+}
+
+// A stop lands at the end of the segment in progress, and the position is
+// what the head really did.
+TEST a_stop_lands_within_a_segment(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_forget();
+    long long t0 = fake_now_ms();
+    fake_at_ms(t0 + 1000, do_stop);
+    ASSERT(ACT.emit(PTZ_RIGHT, 0));
+    wait_idle();
+    ASSERT(fake_runs() > 2);
+    FakeRun last = fake_run_at(fake_runs() - 1);
+    ASSERT(last.start_us < (t0 + 1000 + 5) * 1000);   // its writes may straddle the stop
+    ASSERT(last.end_us <= (t0 + 1000 + MS6_SEGMENT_MS + 20) * 1000);
+    int moved = fake_head(MS6_PAN) - 3680;
+    ASSERT(moved > 300);
+    int pan, tilt;
+    ASSERT(read_pos(&pan, &tilt));
+    ASSERT_EQ(fake_head(MS6_PAN), pan);
+    ASSERT_EQ(0, rep[reports() - 1].moving);
+    PASS();
+}
+
+// Speed 32 of 63 runs the motor at about half the top rate, and below the
+// ramp's start rate there is no ramp.
+TEST speed_scales_the_step_rate(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_forget();
+    fake_at_ms(fake_now_ms() + 800, do_stop);
+    ASSERT(ACT.emit(PTZ_RIGHT, 32));
+    wait_idle();
+    ASSERT(fake_runs() >= 3);
+    for (int i = 0; i < fake_runs(); i++) {
+        ASSERT_EQ(ms6_period(304), fake_run_at(i).period);
+    }
+    PASS();
+}
+
+// A counted move is exact and ends well inside the deadline motion.c gives it
+// from step_ms (steps x step_ms x 1.5 + 1 s).
+TEST a_counted_move_is_exact_and_inside_its_deadline(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_forget();
+    long per = ACT.step_ms(PTZ_RIGHT, 0);
+    ASSERT_EQ(3, per);
+    long long t0 = fake_now_us();
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 1000, 0));
+    wait_idle();
+    ASSERT_EQ(4680, fake_head(MS6_PAN));
+    long long took_ms = (fake_run_at(fake_runs() - 1).end_us - t0) / 1000;
+    ASSERT(took_ms < 1000 * per * 3 / 2 + 1000);
+    ASSERT(took_ms > 1000 * 1000 / 600);
+    PASS();
+}
+
+// A count on the other axis while one runs joins it: they run in turn.
+TEST counts_on_both_axes_run_in_turn(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 300, 0));
+    ASSERT(ACT.move_steps(PTZ_DOWN, 200, 0));
+    wait_idle();
+    ASSERT_EQ(3980, fake_head(MS6_PAN));
+    ASSERT_EQ(420, fake_head(MS6_TILT));
+    PASS();
+}
+
+// With a position known, a move is cut short of the stop and the next one
+// toward it goes nowhere.
+TEST moves_are_clamped_at_the_stops(void) {
+    setup(TRAVEL, "100 620\n");
+    fake_place(100, 620);
+    fake_stops(7360, 1240);
+    ASSERT(open_idle());
+    ASSERT(ACT.move_steps(PTZ_LEFT, 1000, 0));
+    wait_idle();
+    ASSERT_EQ(0, fake_head(MS6_PAN));
+    double p, t;
+    bool pk, tk;
+    ASSERT(ACT.position(&p, &t, &pk, &tk));
+    ASSERT(pk && tk);
+    ASSERT_EQ(-1.0, p);
+    ASSERT_EQ(0.0, t);
+    fake_forget();
+    ACT.emit(PTZ_LEFT, 0);
+    wait_idle();
+    ASSERT_EQ(0, fake_runs());
+    ASSERT(logged("pan at its limit"));
+    PASS();
+}
+
+// No travel, or nothing saved and no calibration: the head moves where it is told
+// and the position is not claimed.
+TEST no_position_without_a_reference(void) {
+    setup(NULL, "3680 620\n");
+    ASSERT(open_idle());
+    double p, t;
+    bool pk, tk;
+    ASSERT_FALSE(ACT.position(&p, &t, &pk, &tk));
+    ASSERT(ACT.move_steps(PTZ_LEFT, 500, 0));
+    wait_idle();
+    ASSERT_EQ(-500, fake_head(MS6_PAN));
+    ASSERT_FALSE(ACT.position(&p, &t, &pk, &tk));
+    setup(TRAVEL "restore=0\n", "3680 620\n");
+    ASSERT(open_idle());
+    ASSERT_FALSE(ACT.position(&p, &t, &pk, &tk));
+    PASS();
+}
+
+// calibrate=1 with nothing saved: each axis seeks its stop at 0 once, with one
+// bounded run past the travel, then goes to the middle.
+TEST calibrating_when_the_board_asks(void) {
+    setup(TRAVEL "calibrate=1\n", NULL);
+    fake_place(5000, 900);
+    fake_stops(7360, 1240);
+    ASSERT(open_idle());
+    ASSERT_EQ(3680, fake_head(MS6_PAN));
+    ASSERT_EQ(620, fake_head(MS6_TILT));
+    FakeRun first = fake_run_at(0);
+    ASSERT_EQ(MS6_PAN, first.axis);
+    ASSERT_EQ(1, first.dir_bit);   // left, toward 0
+    int toward0[MS6_AXES] = {0, 0};
+    for (int i = 0; i < fake_runs(); i++) {
+        FakeRun r = fake_run_at(i);
+        if ((r.axis == MS6_PAN) == (r.dir_bit == 1)) {
+            toward0[r.axis] += r.count;
+        }
+    }
+    ASSERT_EQ(ms6_calibrate_steps(7360), toward0[MS6_PAN]);
+    ASSERT_EQ(ms6_calibrate_steps(1240), toward0[MS6_TILT]);
+    double p, t;
+    bool pk, tk;
+    ASSERT(ACT.position(&p, &t, &pk, &tk));
+    ASSERT_EQ(0.0, p);
+    ASSERT_EQ(0.0, t);
+    int pan, tilt;
+    ASSERT(read_pos(&pan, &tilt));
+    ASSERT_EQ(3680, pan);
+    ASSERT_EQ(620, tilt);
+    PASS();
+}
+
+// A saved position spares the seek, and only the axis it does not vouch for
+// is calibrated.
+TEST calibrating_only_what_was_not_saved(void) {
+    setup(TRAVEL "calibrate=1\n", "3680 620\n");
+    ASSERT(open_idle());
+    ASSERT_EQ(0, fake_runs());
+    setup(TRAVEL "calibrate=1\n", "-1 300\n");
+    fake_place(5000, 300);
+    fake_stops(7360, 1240);
+    ASSERT(open_idle());
+    for (int i = 0; i < fake_runs(); i++) {
+        ASSERT_EQ(MS6_PAN, fake_run_at(i).axis);
+    }
+    ASSERT_EQ(3680, fake_head(MS6_PAN));
+    int pan, tilt;
+    ASSERT(read_pos(&pan, &tilt));
+    ASSERT_EQ(3680, pan);
+    ASSERT_EQ(300, tilt);
+    PASS();
+}
+
+// One coil bit for 300 ms, then both clear; never both, never left set.
+TEST day_and_night_pulse_the_coil(void) {
+    setup(TRAVEL, NULL);
+    ASSERT(open_idle());
+    ASSERT(ACT.emit(PTZ_DAY, 0));
+    wait_idle();
+    ASSERT(ACT.emit(PTZ_NIGHT, 0));
+    wait_idle();
+    ASSERT_EQ(2, fake_pulses());
+    FakePulse d = fake_pulse_at(0), n = fake_pulse_at(1);
+    ASSERT_EQ(MS6_ICR_DAY, d.bit);
+    ASSERT_EQ(MS6_ICR_NIGHT, n.bit);
+    long long dlen = d.off_us - d.on_us, nlen = n.off_us - n.on_us;
+    ASSERT(dlen >= MS6_ICR_PULSE_MS * 1000 && dlen < (MS6_ICR_PULSE_MS + 5) * 1000);
+    ASSERT(nlen >= MS6_ICR_PULSE_MS * 1000 && nlen < (MS6_ICR_PULSE_MS + 5) * 1000);
+    ASSERT(n.on_us >= d.off_us);
+    ASSERT_FALSE(fake_coil_both());
+    ASSERT_EQ(0, fake_reg(MS6_REG_CTRL) & MS6_ICR_BITS);
+    ASSERT_EQ(0, fake_runs());
+    ASSERT_EQ(0, reports());   // the filter is not the head moving
+    PASS();
+}
+
+// A filter verb during a move ends the move; the pulse starts once the motor
+// has stopped, and no step is taken while a coil bit is set.
+TEST a_pulse_waits_for_the_motor(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_forget();
+    fake_at_ms(fake_now_ms() + 500, do_night);
+    ASSERT(ACT.emit(PTZ_RIGHT, 0));
+    wait_idle();
+    ASSERT_EQ(1, fake_pulses());
+    FakePulse n = fake_pulse_at(0);
+    FakeRun last = fake_run_at(fake_runs() - 1);
+    ASSERT(n.on_us >= last.end_us);
+    ASSERT(n.off_us > n.on_us);
+    ASSERT_FALSE(fake_coil_while_running());
+    ASSERT_FALSE(fake_go_while_running());
+    PASS();
+}
+
+// No reference clock at open: the status registers read the same as with one,
+// so the backend opens, and the first move it is given finds the clock missing.
+TEST no_clock_at_open_is_found_by_the_first_move(void) {
+    setup(TRAVEL, NULL);
+    fake_clock(false);
+    ASSERT(open_idle());
+    ASSERT(ACT.emit(PTZ_LEFT, 0));
+    wait_idle();
+    ASSERT_EQ(0, fake_runs());
+    ASSERT_EQ(0, reports());
+    ASSERT(logged("no 15 MHz reference clock"));
+    ASSERT_FALSE(ACT.admits(PTZ_LEFT));
+    ASSERT_FALSE(ACT.emit(PTZ_DAY, 0));
+    // Once the clock is there, the next start-up after the back-off lets it move.
+    fake_clock(true);
+    fake_advance_ms(20000);
+    ASSERT_FALSE(ACT.admits(PTZ_LEFT));
+    wait_idle();
+    ASSERT(ACT.admits(PTZ_LEFT));
+    PASS();
+}
+
+// The clock lost after open: the chip takes a move and does not run it. No
+// motion is reported, the position stands, every verb is refused, and the
+// head is driven again only once a new start-up finds the chip running.
+TEST no_clock_after_open_is_found_by_the_first_move(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_clock(false);
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 500, 0));
+    wait_idle();
+    ASSERT_EQ(0, fake_runs());
+    ASSERT_EQ(0, reports());
+    ASSERT(logged("no 15 MHz reference clock"));
+    double p, t;
+    bool pk, tk;
+    ASSERT(ACT.position(&p, &t, &pk, &tk));
+    ASSERT(pk);
+    ASSERT_EQ(0.0, p);
+    ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
+    ASSERT_FALSE(ACT.emit(PTZ_RIGHT, 0));
+    ASSERT_FALSE(ACT.emit(PTZ_NIGHT, 0));
+    ASSERT(ACT.emit(PTZ_STOP, 0));
+    wait_idle();
+    // Still no clock when it is asked again: the start-up cannot tell, so the
+    // next move is taken, does not run, and the verbs are refused again.
+    fake_advance_ms(20000);
+    ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
+    wait_idle();
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 500, 0));
+    wait_idle();
+    ASSERT_EQ(0, fake_runs());
+    ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
+    // The clock is back: the refusal asks again, and the head moves.
+    fake_clock(true);
+    fake_advance_ms(20000);
+    ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
+    wait_idle();
+    ASSERT(ACT.admits(PTZ_RIGHT));
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 100, 0));
+    wait_idle();
+    ASSERT_EQ(3780, fake_head(MS6_PAN));
+    PASS();
+}
+
+// The bus fails in the middle of a move: what the head did is no longer
+// known, so the position is withdrawn and moves are refused.
+TEST a_bus_failure_withdraws_the_position(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_fail_after(40);
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 2000, 0));
+    wait_idle();
+    double p, t;
+    bool pk, tk;
+    ACT.position(&p, &t, &pk, &tk);
+    ASSERT_FALSE(pk);
+    ASSERT(tk);
+    ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
+    ASSERT(logged("does not answer"));
+    if (reports() > 0) {
+        ASSERT_EQ(0, rep[reports() - 1].moving);
+    }
+    PASS();
+}
+
+// close() during a held move: the thread finishes its segment, the motor is
+// idle, the coil at rest, the stop reported, the position saved, the device
+// closed.
+TEST close_while_moving(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    ASSERT(ACT.emit(PTZ_RIGHT, 0));
+    for (int i = 0; i < 2000 && fake_runs() == 0; i++) {
+        usleep(500);
+    }
+    ACT.close();
+    ASSERT_FALSE(fake_is_open());
+    ASSERT_EQ(0, fake_reg(MS6_REG_CTRL) & (MS6_GO(MS6_PAN) | MS6_GO(MS6_TILT) | MS6_ICR_BITS));
+    ASSERT(reports() >= 2);
+    ASSERT_EQ(0, rep[reports() - 1].moving);
+    int pan, tilt;
+    ASSERT(read_pos(&pan, &tilt));
+    ASSERT_EQ(fake_head(MS6_PAN), pan);
+    ASSERT(pan > 3680);
+    PASS();
+}
+
+// What the head carries: pan, tilt, stop and the filter; no diagonals (one
+// axis runs at a time), no zoom or focus.
+TEST what_the_head_carries(void) {
+    ASSERT(ACT.has(PTZ_LEFT) && ACT.has(PTZ_RIGHT) && ACT.has(PTZ_UP) && ACT.has(PTZ_DOWN));
+    ASSERT(ACT.has(PTZ_STOP) && ACT.has(PTZ_DAY) && ACT.has(PTZ_NIGHT));
+    ASSERT_FALSE(ACT.has(PTZ_UPLEFT));
+    ASSERT_FALSE(ACT.has(PTZ_TELE));
+    ASSERT_FALSE(ACT.has(PTZ_NEAR));
+    ASSERT(ACT.honours_speed);
+    ASSERT(ACT.reports_motion);
+    ASSERT(ACT.frame_steps == NULL);
+    ASSERT_EQ(-1, ACT.fd());
+    PASS();
+}
+
+static void backend_teardown(void *arg) {
+    (void)arg;
+    ACT.close();
+}
+
+SUITE(ms32006_backend_suite) {
+    SET_TEARDOWN(backend_teardown, NULL);
+    RUN_TEST(open_issues_the_vendor_start_up);
+    RUN_TEST(open_clears_a_coil_bit_left_set);
+    RUN_TEST(a_move_writes_the_vendor_sequence);
+    RUN_TEST(go_keeps_the_coil_bits);
+    RUN_TEST(tilt_up_ramps_from_a_slow_start);
+    RUN_TEST(a_stop_lands_within_a_segment);
+    RUN_TEST(speed_scales_the_step_rate);
+    RUN_TEST(a_counted_move_is_exact_and_inside_its_deadline);
+    RUN_TEST(counts_on_both_axes_run_in_turn);
+    RUN_TEST(moves_are_clamped_at_the_stops);
+    RUN_TEST(no_position_without_a_reference);
+    RUN_TEST(calibrating_when_the_board_asks);
+    RUN_TEST(calibrating_only_what_was_not_saved);
+    RUN_TEST(day_and_night_pulse_the_coil);
+    RUN_TEST(a_pulse_waits_for_the_motor);
+    RUN_TEST(no_clock_at_open_is_found_by_the_first_move);
+    RUN_TEST(no_clock_after_open_is_found_by_the_first_move);
+    RUN_TEST(a_bus_failure_withdraws_the_position);
+    RUN_TEST(close_while_moving);
+    RUN_TEST(what_the_head_carries);
+}
