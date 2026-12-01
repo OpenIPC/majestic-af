@@ -69,7 +69,12 @@ static bool fake_emit(enum PtzVerb v, int speed) {
     last_speed = speed;
     return true;
 }
-static bool fake_has(enum PtzVerb v) { (void)v; return true; }
+// Whether the lens carries day and night (a lens MCU with an ICR does; an
+// MS41908M lens does not).
+static bool lens_daynight = true;
+static bool fake_has(enum PtzVerb v) {
+    return lens_daynight || (v != PTZ_DAY && v != PTZ_NIGHT);
+}
 static int last_steps = -1;
 static bool fake_move_steps(enum PtzVerb v, int steps, int speed) {
     (void)v;
@@ -642,6 +647,7 @@ static void start_with_head(bool lens_reports) {
 
 static void stop_with_head(void) {
     head_stop_fails = false;
+    lens_daynight = true;
     head_ircut = false;
     head.ircut_follows_night = false;
     stop();
@@ -1131,6 +1137,52 @@ TEST an_operators_day_goes_to_a_head_that_owns_the_filter(void) {
     PASS();
 }
 
+// Whether the capability line's verbs= list names `verb`.
+static bool offers(const char *caps, const char *verb) {
+    const char *v = strstr(caps, " verbs=");
+    if (!v) return false;
+    v += 7;
+    size_t n = strlen(verb), len = strcspn(v, " ");
+    for (const char *p = v; p < v + len;) {
+        size_t w = strcspn(p, ", ");
+        if (w == n && !strncmp(p, verb, n)) return true;
+        p += w + 1;
+    }
+    return false;
+}
+
+// A lens with no day or night of its own beside a head that owns the filter:
+// the line offers both, an operator's verbs and night mode's switch reach the
+// head, and zoom stays with the lens.
+TEST a_lens_without_day_and_night_leaves_them_to_the_head(void) {
+    char caps[PTZ_CAPS_MAX];
+    lens_daynight = false;
+    start_with_head(true);
+    head_ircut = true;
+    head.ircut_follows_night = true;
+    motion_describe(caps, sizeof caps);
+    ASSERT(offers(caps, "day"));
+    ASSERT(offers(caps, "night"));
+    ASSERT(offers(caps, "tele"));
+    ASSERT(motion_move(PTZ_NIGHT, 200));
+    ASSERT(event(0, 'H', PTZ_NIGHT));
+    ASSERT(motion_follow_night(false));
+    ASSERT(event(ev_n - 1, 'H', PTZ_DAY));
+    ASSERT(motion_move(PTZ_TELE, 200));
+    ASSERT(event(ev_n - 1, 'L', PTZ_TELE));
+    stop_with_head();
+
+    /* The same head without the declaration: nothing carries them. */
+    lens_daynight = false;
+    start_with_head(true);
+    head_ircut = true;
+    motion_describe(caps, sizeof caps);
+    ASSERT_FALSE(offers(caps, "day"));
+    ASSERT_FALSE(motion_move(PTZ_NIGHT, 200));
+    stop_with_head();
+    PASS();
+}
+
 // A night-mode switch never opens a port: with the motor shut (ptz.enabled
 // off leaves it so), nothing is pulsed and nothing is opened.
 TEST night_mode_opens_nothing(void) {
@@ -1193,6 +1245,7 @@ SUITE(motion_report_suite) {
     RUN_TEST(night_mode_pulses_the_heads_filter_and_stops_nothing);
     RUN_TEST(night_mode_skips_a_head_that_is_not_open);
     RUN_TEST(an_operators_day_goes_to_a_head_that_owns_the_filter);
+    RUN_TEST(a_lens_without_day_and_night_leaves_them_to_the_head);
     RUN_TEST(night_mode_opens_nothing);
 }
 

@@ -71,6 +71,27 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   fast `pan_delay_us` / `tilt_delay_us` let the head run. A move's speed (the
   core's `ptz` command `<verb>:<ms>:<speed>`, 1-100 % of that top rate) scales the
   step rate; the capability line says `speeds=1-100` where it does.
+- `ms32006` drives a pan/tilt head and an IR-cut filter from one MS32006 stepper
+  driver (a TMI8150-family part) on I2C, with the register map the Reolink E340's
+  vendor firmware uses. Pan, tilt, day and night; one axis moves at a time, so there
+  are no diagonals. `/etc/ms32006.conf` describes the chip and the head (`device`,
+  `address`, `pan_travel`, `tilt_travel`, `pan_left`, `tilt_up`, `pan_speed` /
+  `tilt_speed`, `pan_start_speed` / `tilt_start_speed` and `ramp_steps`,
+  `pan_calibrate_speed` / `tilt_calibrate_speed`, `calibrate`, `restore`, `pos_file`); without it
+  the chip is looked for on `/dev/i2c-2` at 0x10 and no travel is known. A move
+  starts slow and climbs, since a tilt motor lifting the head stalls when started at
+  speed, and runs as short counted segments, so a stop lands within about 250 ms.
+  With a travel known, the position comes from the file the last run wrote when the
+  head came to rest (`/tmp/ms32006.pos`, or a persistent `pos_file`), and moves stop
+  short of the ends; until then the axis moves unclamped and `ptzpos` leaves it out.
+  The head is driven into its stops only on a board that sets `calibrate=1`, once at open,
+  and only on an axis the saved file does not cover, because repeated stop hits have
+  latched this chip. No command calibrates it again: a restart of majestic with no saved
+  position does. `day` and `night` pulse the filter coil for 300 ms once the motor
+  has stopped, and majestic's night mode sends them at each switch. The chip times its steps from a 15 MHz clock the SoC provides; without
+  it the chip answers on the bus and runs nothing, and the backend logs `no 15 MHz
+  reference clock`, reports no motion, and refuses moves until a new start-up finds
+  the chip running.
 
 A camera with two motors on two wires -- a speed dome whose zoom/focus lens and
 pan/tilt base are separate (the HI3516D_N81820 dome: an MS41908M lens on SPI, a
@@ -91,8 +112,10 @@ Pan and tilt go to the head, everything else to the lens, one verb at a time as
 on a single wire (a pan stops a zoom, and the other way round). The capability
 line is one line for both, with ` head=<protocol> headstate=ready|closed` at the
 end. `head` is `none` by default, and a camera that leaves it so is driven
-exactly as before. Today the head can be `pelco-d`; a head on the lens's own
-transport, or beside a lens that already pans, is refused.
+exactly as before. Today the head can be `pelco-d` or `ms32006`; a head on the
+lens's own transport, or beside a lens that already pans, is refused. Day and night
+stay with the lens, except beside an `ms32006` head, which drives the filter coil and
+takes them (below).
 
 Where the lens holds `ptz.port` itself (`visca`), the head goes on its own port,
 `ptz.headPort`: another tty, or `tcp://host:port` for a base whose RS-485 pair
@@ -145,8 +168,9 @@ the core drives itself, follows majestic's night mode where its backend sets
 that carries day/night, if it declares it, before it books the refocus. A head
 that declares it carries day/night itself, operator verbs included; otherwise
 they stay with the lens. Only a motor already open is pulsed, so a switch never
-opens a port. No backend here declares it yet. The Pelco lenses' `day`/`night` are aux commands to the lens
-MCU and are sent only when an operator asks. Night mode acts only when it
+opens a port. The `ms32006` backend declares it, as `ptz.actuator` or as `ptz.head`.
+The Pelco lenses' `day`/`night` are aux commands to the lens MCU and are sent only
+when an operator asks. Night mode acts only when it
 switches, so an operator's `/ptz?move=day` holds until the next switch.
 
 `ptz.panInvert` / `ptz.tiltInvert` turn the pan/tilt motors the other way, for

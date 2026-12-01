@@ -917,6 +917,7 @@ static int ms6_fd_none(void) { return -1; }        // no UART, so no zoom reader
 const Actuator act_ms32006 = {
     .name = "ms32006",
     .reports_motion = true,
+    .ircut_follows_night = true,   // the filter coil is on this chip
     .honours_speed = true,
     .proto_name = ms6_proto_name,
     .open = ms6_open,

@@ -85,8 +85,8 @@ bool schema_write(char *buf, size_t cap,
         put_choices(&o, head);
         put(&o, ",\"help\":\"A pan/tilt base on its own wire, beside the lens "
                 "named above: pan and tilt go to it, zoom and focus to the lens. "
-                "It uses the serial port, speed and address set here, or the "
-                "head port below.\"}");
+                "A serial head uses the serial port, speed and address set here, "
+                "or the head port below.\"}");
         // Where the head is when it is not on ptz.port (act_uart.c, uart_open).
         put(&o, ",\"headPort\":{\"type\":\"string\",\"default\":\"\","
                 "\"title\":\"Head port\",\"help\":\"The head's own port, when "

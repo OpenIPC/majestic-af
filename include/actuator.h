@@ -4,10 +4,11 @@
 // press/release deadlines, manual-preempts-search, the after-zoom focus booking,
 // the teardown order — and an Actuator owns the part that is not: how a verb
 // becomes motion, over what wire, and where (if anywhere) magnification comes
-// from. Four exist: `act_uart` (the Pelco/XiongMai byte-frame path over a tty,
+// from. Five exist: `act_uart` (the Pelco/XiongMai byte-frame path over a tty,
 // proto.c), `act_visca` (a Sony VISCA lens MCU over a tty), `act_ms41908` (the
-// MS41908M SPI stepper on these Xiongmai boards) and `act_gpiostep` (a pan/tilt
-// head of two GPIO steppers, through gpiostep.ko).
+// MS41908M SPI stepper on these Xiongmai boards), `act_gpiostep` (a pan/tilt
+// head of two GPIO steppers, through gpiostep.ko) and `act_ms32006` (a pan/tilt
+// head and an IR-cut filter coil on an MS32006 I2C stepper driver).
 //
 // Locking contract — the reason a stepper fits behind the same policy as a Pelco
 // wire. emit() is called by motion.c with its policy mutex (mo_mu) held and MUST
@@ -209,7 +210,7 @@ const ActuatorChoice *actuator_choice(unsigned i);
 const Actuator *actuator_select(const char *name);
 
 // True when `name` is a known actuator on a transport other than the UART
-// backend's (ms41908, gpiostep): only then is the tty the head's, never the lens's.
+// backend's (ms41908, gpiostep, ms32006): only then is the tty the head's, never the lens's.
 // An unknown or empty name is the UART family's, as actuator_select resolves it.
 bool actuator_names_other(const char *name);
 
@@ -220,11 +221,11 @@ bool actuator_names_other(const char *name);
 //
 // NULL -- no head, and the camera is driven exactly as before -- for "none",
 // empty, unknown, the lens's own backend (one transport cannot be both: the UART
-// backend has one tty), a lens on ptz.port itself (VISCA) unless the head has a
-// port of its own (`own_port`: ptz.headPort is set), or a lens that already pans
-// (it would have two owners). For the refusals, `why` (if given) says which, for
-// the caller to log; it is NULL when no head was asked for. Pure, so the schema
-// test can link it.
+// backend has one tty), the UART head beside a lens on ptz.port itself (VISCA)
+// unless the head has a port of its own (`own_port`: ptz.headPort is set), or
+// a lens that already pans (it would have two owners). For the refusals, `why`
+// (if given) says which, for the caller to log; it is NULL when no head was
+// asked for. Pure, so the schema test can link it.
 const Actuator *actuator_select_head(const char *name, const Actuator *lens,
                                      bool own_port, const char **why);
 

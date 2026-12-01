@@ -256,6 +256,15 @@ TEST what_the_status_says(void) {
     PASS();
 }
 
+// The filter coil is on this chip, so night mode's switch reaches it, and as
+// ptz.head it carries day and night (motion.c, head_carries()).
+TEST the_filter_follows_night_mode(void) {
+    ASSERT(ACT.ircut_follows_night);
+    ASSERT(ACT.has(PTZ_DAY));
+    ASSERT(ACT.has(PTZ_NIGHT));
+    PASS();
+}
+
 SUITE(ms32006_calc_suite) {
     RUN_TEST(period_bytes_are_the_vendor_ones);
     RUN_TEST(arm_and_control_bytes);
@@ -265,6 +274,7 @@ SUITE(ms32006_calc_suite) {
     RUN_TEST(clamp_position_and_calibration_arithmetic);
     RUN_TEST(the_board_file);
     RUN_TEST(what_the_status_says);
+    RUN_TEST(the_filter_follows_night_mode);
 }
 
 // ---- the backend on the model ---------------------------------------------

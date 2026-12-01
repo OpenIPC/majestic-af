@@ -35,6 +35,7 @@ const Actuator act_visca = {.name = "visca"};
 #ifdef HAVE_ACT_MOTORSD
 const Actuator act_motorsd = {.name = "motorsd"};
 #endif
+const Actuator act_ms32006 = {.name = "ms32006"};
 
 // ---- the core, stubbed ---------------------------------------------------
 

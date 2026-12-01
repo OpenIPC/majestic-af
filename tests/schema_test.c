@@ -8,7 +8,7 @@
 
 #include "schema.h"
 
-// src/actuator.c's table points at the three backends; the test links the
+// src/actuator.c's table points at the backends; the test links the
 // table, not the drivers.
 const Actuator act_uart = {.name = "pelco"};
 Actuator act_ms41908 = {.name = "ms41908"};
@@ -17,6 +17,7 @@ const Actuator act_visca = {.name = "visca"};
 #ifdef HAVE_ACT_MOTORSD
 const Actuator act_motorsd = {.name = "motorsd"};
 #endif
+const Actuator act_ms32006 = {.name = "ms32006"};
 
 static const ActuatorChoice two[] = {
     {"pelco-xm", "XiongMai lens MCU (UART)"},
@@ -86,7 +87,7 @@ TEST the_head_key_is_a_whole_plugin_key(void) {
     ASSERT(strstr(h, "\"type\":\"string\"") != NULL);
     ASSERT(strstr(h, "\"default\":\"none\"") != NULL);
     ASSERT(strstr(h, "\"title\":\"Pan/tilt head\"") != NULL);
-    ASSERT(strstr(h, "\"enum\":[\"none\",\"pelco-d\"]") != NULL);
+    ASSERT(strstr(h, "\"enum\":[\"none\",\"pelco-d\",\"ms32006\"]") != NULL);
     ASSERT_STR_EQ("none", actuator_head_choice(0)->name);
     ASSERT(strstr(buf, "\"panInvert\":{\"type\":\"boolean\",\"default\":false,") != NULL);
     ASSERT(strstr(buf, "\"tiltInvert\":{\"type\":\"boolean\",\"default\":false,") != NULL);

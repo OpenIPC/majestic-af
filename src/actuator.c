@@ -12,6 +12,7 @@ extern const Actuator act_visca;     // src/act_visca.c — Sony VISCA lens MCU 
 #ifdef HAVE_ACT_MOTORSD
 extern const Actuator act_motorsd;   // src/act_motorsd.c — motorsd Unix socket daemon
 #endif
+extern const Actuator act_ms32006;   // src/act_ms32006.c, MS32006 pan/tilt steppers and IR-cut coil on I2C
 
 // Every value the key may take, the backend that serves it, and its word on
 // the settings page. Adding a driver is a row here: the core asks for this
@@ -29,6 +30,7 @@ static const struct {
 #ifdef HAVE_ACT_MOTORSD
     {{"motorsd", "Shared motor daemon (motorsd)"}, &act_motorsd},
 #endif
+    {{"ms32006", "MS32006 pan/tilt and IR-cut (I2C)"}, &act_ms32006},
 };
 
 const ActuatorChoice *actuator_choice(unsigned i) {
@@ -57,13 +59,16 @@ bool actuator_names_other(const char *name) {
 
 // The heads: only backends that carry pan/tilt. pelco-xm is not one -- it is
 // the XiongMai zoom block's wire. The UART backend picks pelco-d from ptz.head
-// itself at open() when ptz.actuator names no UART protocol (act_uart.c).
+// itself at open() when ptz.actuator names no UART protocol (act_uart.c). Day
+// and night go to a head only where it declares ircut_follows_night (motion.c,
+// head_carries()): the MS32006 does, a Pelco-D base does not.
 static const struct {
     ActuatorChoice choice;
     const Actuator *act;
 } heads[] = {
     {{"none", "No pan/tilt head"}, NULL},
     {{"pelco-d", "Pelco-D (UART)"}, &act_uart},
+    {{"ms32006", "MS32006 pan/tilt and IR-cut (I2C)"}, &act_ms32006},
 };
 
 const ActuatorChoice *actuator_head_choice(unsigned i) {
@@ -97,8 +102,9 @@ const Actuator *actuator_select_head(const char *name, const Actuator *lens,
         }
         return NULL;
     }
-    if (lens && lens->line && !own_port) {
-        // Both would open ptz.port and speak two protocols down one wire.
+    if (head == &act_uart && lens && lens->line && !own_port) {
+        // Both would open ptz.port and speak two protocols down one wire. A
+        // head on another bus (I2C) shares nothing with a serial lens.
         if (why) {
             *why = "the lens is on ptz.port itself";
         }
