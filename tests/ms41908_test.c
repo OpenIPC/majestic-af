@@ -541,6 +541,34 @@ TEST focus_homed_by_a_pass_stays_put(void) {
     PASS();
 }
 
+// NEAR, as soon as homing has ended and lets it through: the first burst after
+// homing is tracking's, taking focus from its stop toward the curve.
+static int near_at = 0;
+static void near_once_homed(void) {
+    if (ACT.emit(PTZ_NEAR, 0)) near_at = fake_bursts();
+    else fake_at_burst(1, near_once_homed);
+}
+
+// NEAR held on a focus below stop_clear has nowhere to go. Tracking does not take
+// focus out from under it: the operator holds focus where it is.
+TEST held_focus_at_its_stop_is_not_tracked(void) {
+    char text[1024];
+    open_board();
+    snprintf(text, sizeof text, "%sstop_clear=100\n", BOARD);
+    write_board(text);
+    near_at = 0;
+    fake_at_burst(1, near_once_homed);
+    ASSERT(ACT.open());
+    wait_idle();
+    ASSERT(near_at > 0);
+    ASSERT(ACT.emit(PTZ_STOP, 0));
+    wait_idle();
+    for (int i = near_at; i < fake_bursts(); i++) ASSERT(fake_burst_at(i).dir[1] <= 0);
+    ASSERT_EQ(12, ACT.focus_pos());
+    ASSERT_EQ(12 * 20, fake_pos(1));
+    PASS();
+}
+
 TEST board_needs_its_bus(void) {
     open_board();
     fake_device_present(false);
@@ -562,5 +590,6 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(failed_pulse_is_not_counted);
     RUN_TEST(rewired_lens_homes_again);
     RUN_TEST(focus_homed_by_a_pass_stays_put);
+    RUN_TEST(held_focus_at_its_stop_is_not_tracked);
     RUN_TEST(board_needs_its_bus);
 }

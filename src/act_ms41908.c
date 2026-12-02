@@ -1040,7 +1040,14 @@ static void *step_thread(void *arg) {
         }
         if (step == 0) {
             if (zoom_still_locked()) continue;
-            if (track_burst_locked()) continue;
+            // A zoom held at its stop lets focus catch up with the curve. A focus held at
+            // its stop is the operator's: it stays where it is, and tracking counts from
+            // there.
+            if (is_zoom) {
+                if (track_burst_locked()) continue;
+            } else {
+                track_note_locked();
+            }
             if (focus_still_locked()) continue;
             // At the stop in the commanded direction (e.g. af2's cold near-stop
             // seek once focus is homed): idle without spinning, staying responsive
