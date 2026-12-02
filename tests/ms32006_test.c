@@ -770,6 +770,7 @@ TEST no_clock_after_open_is_found_by_the_first_move(void) {
     fake_advance_ms(20000);
     ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
     wait_idle();
+    ASSERT_FALSE(logged("the chip runs again"));
     ASSERT(ACT.move_steps(PTZ_RIGHT, 500, 0));
     wait_idle();
     ASSERT_EQ(0, fake_runs());

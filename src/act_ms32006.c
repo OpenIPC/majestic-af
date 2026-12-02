@@ -317,14 +317,8 @@ static enum Ms6Health chip_start(void) {
     if (!chip_init()) {
         return MS6_SILENT;
     }
-    enum Ms6Health h = MS6_SILENT;
-    for (int i = 0; i < 5; i++) {
-        h = ms6_probe(io->read(MS6_REG_STATUS(MS6_PAN)), io->read(MS6_REG_STATUS(MS6_TILT)));
-        if (h != MS6_DORMANT) {
-            break;
-        }
-        io->sleep_ms(5);
-    }
+    enum Ms6Health h =
+        ms6_probe(io->read(MS6_REG_STATUS(MS6_PAN)), io->read(MS6_REG_STATUS(MS6_TILT)));
     int ctrl = io->read(MS6_REG_CTRL);
     if (ctrl < 0) {
         return MS6_SILENT;
@@ -492,8 +486,9 @@ static void fault_locked(int axis, enum Ran r) {
         s_known[axis] = false;
         break;
     }
-    log_e("ms32006: a %s move did not run as asked: the chip %s. %s", axis_name(axis),
+    log_e("ms32006: a %s move did not run as asked: the chip %s%s. %s", axis_name(axis),
           ms6_health_text(s_health),
+          s_health == MS6_DORMANT ? ". The SoC provides that clock (pin function and gate)" : "",
           s_health == MS6_STUCK ? "It is left alone until majestic restarts"
                                 : "Every move is refused until it runs again");
     s_probe_at = io->now_ms();
@@ -605,8 +600,10 @@ static void *step_thread(void *arg) {
                 pthread_mutex_lock(&s_mu);
                 s_probe_at = io->now_ms();
                 if (h == MS6_HEALTHY) {
+                    // The start-up cannot see the clock (chip_start), so
+                    // the chip is driven again and its next move tells.
                     s_health = h;
-                    log_i("ms32006: the chip runs again");
+                    log_i("ms32006: the chip answers again; the next move shows whether it runs");
                 }
             }
             continue;
@@ -704,11 +701,8 @@ static void *step_thread(void *arg) {
 // it changes: motion.c retries the open on every request.
 static void refuse(enum Ms6Health why) {
     if (!s_refused || s_refused_why != why) {
-        log_e("ms32006: the chip at %s 0x%02x %s%s", s_cfg.device, s_cfg.address,
-              ms6_health_text(why),
-              why == MS6_DORMANT ? ". The SoC provides that clock (pin function and gate), "
-                                   "and nothing moves until it does"
-                                 : "");
+        log_e("ms32006: the chip at %s 0x%02x %s", s_cfg.device, s_cfg.address,
+              ms6_health_text(why));
     }
     s_refused = true;
     s_refused_why = why;
@@ -739,7 +733,7 @@ static bool ms6_open(void) {
         return false;
     }
     if (s_refused) {
-        log_i("ms32006: the chip at %s 0x%02x runs now", s_cfg.device, s_cfg.address);
+        log_i("ms32006: the chip at %s 0x%02x answers now", s_cfg.device, s_cfg.address);
         s_refused = false;
     }
     // Where the head is is learned again on every open, from the saved
