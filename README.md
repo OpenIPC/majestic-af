@@ -77,17 +77,21 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   are no diagonals. `/etc/ms32006.conf` describes the chip and the head (`device`,
   `address`, `pan_travel`, `tilt_travel`, `pan_left`, `tilt_up`, `pan_speed` /
   `tilt_speed`, `pan_start_speed` / `tilt_start_speed` and `ramp_steps`,
-  `pan_calibrate_speed` / `tilt_calibrate_speed`, `calibrate`, `restore`, `pos_file`, `preset_file`); without it
+  `pan_calibrate_speed` / `tilt_calibrate_speed`, `calibrate`, `calibrate_after_steps`,
+  `calibrate_after_idle_ms`, `restore`, `pos_file`, `preset_file`); without it
   the chip is looked for on `/dev/i2c-2` at 0x10 and no travel is known. A move
   starts slow and climbs, since a tilt motor lifting the head stalls when started at
   speed, and runs as short counted segments, so a stop lands within about 250 ms.
   With a travel known, the position comes from the file the last run wrote when the
   head came to rest (`/tmp/ms32006.pos`, or a persistent `pos_file`), and moves stop
   short of the ends; until then the axis moves unclamped and `ptzpos` leaves it out.
-  The head is driven into its stops only on a board that sets `calibrate=1`, once at open,
+  At open the head is driven into its stops only on a board that sets `calibrate=1`,
   and only on an axis the saved file does not cover, because repeated stop hits have
-  latched this chip. No command calibrates it again: a restart of majestic with no saved
-  position does. Where a travel is known the head has presets: a preset stores the
+  latched this chip. The count drifts with missed steps, so a board can ask for an
+  axis to be calibrated again once it has turned `calibrate_after_steps` (off by
+  default) and the head has stood still for `calibrate_after_idle_ms` (30 s); the head
+  then goes back to where it stood. A restart of majestic with no saved position
+  calibrates it too. Where a travel is known the head has presets: a preset stores the
   counted position, in `/etc/ms32006.presets` (or `preset_file`), and a go-to drives
   pan and then tilt back to it. Preset 1 is home: calibration ends there, and until an
   operator stores it, home is the middle of the travel. A go-to of the whole pan travel takes longer than

@@ -27,6 +27,8 @@ void ms6_config_defaults(Ms6Config *c) {
     c->calibrate_speed[MS6_TILT] = 400;
     c->calibrate = false;
     c->restore = true;
+    c->calibrate_after_steps = 0;
+    c->calibrate_after_idle_ms = 30000;
     snprintf(c->pos_file, sizeof c->pos_file, "%s", MS6_POS_PATH);
     snprintf(c->preset_file, sizeof c->preset_file, "%s", MS6_PRESET_PATH);
 }
@@ -112,6 +114,8 @@ bool ms6_config_line(Ms6Config *c, const char *line) {
         {"tilt_calibrate_speed", MS6_SPEED_MIN, MS6_SPEED_MAX},
         {"calibrate", 0, 1},
         {"restore", 0, 1},
+        {"calibrate_after_steps", 0, 10000000},
+        {"calibrate_after_idle_ms", 1000, 3600000},
     };
     for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
         if (strlen(keys[i].key) != klen || strncmp(keys[i].key, line, klen)) {
@@ -136,6 +140,8 @@ bool ms6_config_line(Ms6Config *c, const char *line) {
         case 11: c->calibrate_speed[MS6_TILT] = (int)v; break;
         case 12: c->calibrate = v != 0; break;
         case 13: c->restore = v != 0; break;
+        case 14: c->calibrate_after_steps = (int)v; break;
+        case 15: c->calibrate_after_idle_ms = (int)v; break;
         }
         return true;
     }

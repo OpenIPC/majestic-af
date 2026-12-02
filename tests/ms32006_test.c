@@ -236,6 +236,13 @@ TEST the_board_file(void) {
     ASSERT(c.calibrate);
     ASSERT_FALSE(c.restore);
     ASSERT_STR_EQ("/mnt/mtd/ms32006.pos", c.pos_file);
+    ASSERT_EQ(0, c.calibrate_after_steps);
+    ASSERT_EQ(30000, c.calibrate_after_idle_ms);
+    ASSERT(ms6_config_line(&c, "calibrate_after_steps=58800"));
+    ASSERT(ms6_config_line(&c, "calibrate_after_idle_ms=5000"));
+    ASSERT_EQ(58800, c.calibrate_after_steps);
+    ASSERT_EQ(5000, c.calibrate_after_idle_ms);
+    ASSERT_FALSE(ms6_config_line(&c, "calibrate_after_idle_ms=10"));
     ASSERT(ms6_config_line(&c, "preset_file=/mnt/mtd/ms32006.presets"));
     ASSERT_STR_EQ("/mnt/mtd/ms32006.presets", c.preset_file);
     // Refused, and the config left as it was.
@@ -790,6 +797,46 @@ TEST home_is_the_middle_until_preset_1_is_stored(void) {
     PASS();
 }
 
+// Once an axis has turned calibrate_after_steps and the head has stood still
+// for calibrate_after_idle_ms, that axis is calibrated and put back where it
+// stood; the other axis is left alone.
+TEST calibrating_again_after_enough_travel(void) {
+    setup(TRAVEL "calibrate_after_steps=2000\ncalibrate_after_idle_ms=5000\n", "3680 620\n");
+    fake_place(3680, 620);
+    fake_stops(7360, 1240);
+    ASSERT(open_idle());
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 1500, 0));
+    ASSERT(ACT.move_steps(PTZ_UP, 300, 0));
+    wait_idle();
+    ASSERT_FALSE(logged("since its last calibration"));   // 1500 is not enough
+    fake_forget();
+    ASSERT(ACT.move_steps(PTZ_LEFT, 1000, 0));
+    wait_idle();
+    ASSERT(logged("pan has turned 2500 steps since its last calibration"));
+    ASSERT_EQ(4180, fake_head(MS6_PAN));
+    ASSERT_EQ(920, fake_head(MS6_TILT));
+    // The seek is the first run after a pause: the head stood still for
+    // calibrate_after_idle_ms before it.
+    int seek = -1, toward0 = 0;
+    for (int i = 1; i < fake_runs() && seek < 0; i++) {
+        if (fake_run_at(i).start_us - fake_run_at(i - 1).end_us >= 5000 * 1000LL) {
+            seek = i;
+        }
+    }
+    ASSERT(seek > 0);
+    for (int i = seek; i < fake_runs(); i++) {
+        FakeRun r = fake_run_at(i);
+        ASSERT_EQ(MS6_PAN, r.axis);
+        toward0 += r.dir_bit == 1 ? r.count : 0;
+    }
+    ASSERT_EQ(ms6_calibrate_steps(7360), toward0);
+    double p, t;
+    bool pk, tk;
+    ASSERT(ACT.position(&p, &t, &pk, &tk));
+    ASSERT(pk && tk);
+    PASS();
+}
+
 // With no travel there is no position to store, and no presets are offered.
 TEST no_presets_without_a_travel(void) {
     setup(NULL, NULL);
@@ -1011,6 +1058,7 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(presets_set_go_and_clear);
     RUN_TEST(a_go_to_during_a_segment_lands_on_the_preset);
     RUN_TEST(home_is_the_middle_until_preset_1_is_stored);
+    RUN_TEST(calibrating_again_after_enough_travel);
     RUN_TEST(no_presets_without_a_travel);
     RUN_TEST(day_and_night_pulse_the_coil);
     RUN_TEST(a_pulse_waits_for_the_motor);

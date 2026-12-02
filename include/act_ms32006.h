@@ -111,6 +111,12 @@ typedef struct Ms6Config {
     // Calibrate at open when no position could be restored. Off unless the board
     // asks: nothing drives the head into its stops unprompted.
     bool calibrate;
+    // Calibrate an axis again once it has turned this many steps since it
+    // was last calibrated (0: never), as soon as the head has stood still
+    // for calibrate_after_idle_ms. The count only drifts with missed steps,
+    // which add up with travel.
+    int calibrate_after_steps;
+    int calibrate_after_idle_ms;
     // Take the position the last run saved in pos_file, when it has one.
     bool restore;
     char pos_file[96];

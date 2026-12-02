@@ -135,6 +135,8 @@ void ms32006_set_io(const Ms6Io *test_io) { io = test_io ? test_io : &real_io; }
 #define MS6_PROBE_MS 10000
 // How often the end of a segment is looked for once its time is up.
 #define MS6_POLL_MS 2
+// How often a still head waiting out calibrate_after_idle_ms looks for work.
+#define MS6_POLL_IDLE_MS 100
 
 static pthread_mutex_t s_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t s_cv = PTHREAD_COND_INITIALIZER;
@@ -177,6 +179,10 @@ static int s_preset[MS6_PRESETS + 1][MS6_AXES];
 // of the position is current.
 static int s_goto = 0;
 static bool s_in_segment = false;
+// Steps each axis has turned since it was last calibrated, and when the
+// head last moved, for calibrate_after_steps.
+static long s_travelled[MS6_AXES];
+static long long s_moved_at;
 static bool s_refused = false;
 static long long s_refused_at;
 static enum Ms6Health s_refused_why;
@@ -585,12 +591,12 @@ static int preset_target(int n, int axis) {
 }
 
 // Drive each axis in `which` into its stop at 0 (left, and down: tilt seeks
-// the bottom stop, the way gravity helps it), then to home (preset_target).
-// The seek is one bounded run of the travel and an eighth more at the
-// calibration rate, so the stop is met once and not ground into. Called
-// without s_mu; marks each axis known as it reaches home, and every axis it
-// did not finish lost.
-static void calibrate(const bool which[MS6_AXES]) {
+// the bottom stop, the way gravity helps it), then to `back` where it is
+// given (>= 0) and to home (preset_target) otherwise. The seek is one bounded
+// run of the travel and an eighth more at the calibration rate, so the stop
+// is met once and not ground into. Called without s_mu; marks each axis
+// known as it arrives, and every axis it did not finish lost.
+static void calibrate(const bool which[MS6_AXES], const int back[MS6_AXES]) {
     log_i("ms32006: calibrating%s%s", which[MS6_PAN] ? " pan" : "", which[MS6_TILT] ? " tilt" : "");
     bool ok = true;
     for (int a = 0; a < MS6_AXES && ok; a++) {
@@ -603,7 +609,7 @@ static void calibrate(const bool which[MS6_AXES]) {
             continue;
         }
         pthread_mutex_lock(&s_mu);
-        int to = preset_target(MS6_HOME_PRESET, a);
+        int to = back && back[a] >= 0 ? back[a] : preset_target(MS6_HOME_PRESET, a);
         pthread_mutex_unlock(&s_mu);
         to = to >= 0 ? to : s_cfg.travel[a] / 2;
         ok = seek(a, 1, to, s_cfg.speed[a]);
@@ -611,6 +617,7 @@ static void calibrate(const bool which[MS6_AXES]) {
             pthread_mutex_lock(&s_mu);
             s_pos[a] = to;
             s_known[a] = true;
+            s_travelled[a] = 0;
             pthread_mutex_unlock(&s_mu);
         }
     }
@@ -647,6 +654,52 @@ static void goto_locked(void) {
     }
 }
 
+// Which axes are due a calibration by calibrate_after_steps. True when the
+// head has stood still long enough for it to start now; otherwise *wait_ms
+// is how much longer, or 0 when no axis is due. Under s_mu.
+static bool calibration_due_locked(bool due[MS6_AXES], long *wait_ms) {
+    *wait_ms = 0;
+    bool any = false;
+    for (int a = 0; a < MS6_AXES; a++) {
+        due[a] = s_cfg.calibrate_after_steps > 0 && limited(a) && s_known[a] && !s_lost[a] &&
+                 s_travelled[a] >= s_cfg.calibrate_after_steps;
+        any = any || due[a];
+    }
+    if (!any) {
+        return false;
+    }
+    long long still = io->now_ms() - s_moved_at;
+    if (still >= s_cfg.calibrate_after_idle_ms) {
+        return true;
+    }
+    *wait_ms = (long)(s_cfg.calibrate_after_idle_ms - still);
+    return false;
+}
+
+// Calibrate the axes that are due and put the head back where it stood.
+// Called with s_mu held, on the stepping thread, with the head still; returns
+// with it held.
+static void recalibrate_locked(const bool due[MS6_AXES]) {
+    int back[MS6_AXES];
+    for (int a = 0; a < MS6_AXES; a++) {
+        back[a] = due[a] ? s_pos[a] : -1;
+        if (due[a]) {
+            log_i("ms32006: %s has turned %ld steps since its last calibration", axis_name(a),
+                  s_travelled[a]);
+            s_known[a] = false;
+        }
+    }
+    forget_saved_pos();
+    s_calibrating = true;
+    s_calibrate_cancel = false;
+    pthread_mutex_unlock(&s_mu);
+    calibrate(due, back);
+    tell_still();
+    pthread_mutex_lock(&s_mu);
+    s_calibrating = false;
+    s_moved_at = io->now_ms();
+}
+
 static void *step_thread(void *arg) {
     (void)arg;
     pthread_mutex_lock(&s_mu);
@@ -665,7 +718,7 @@ static void *step_thread(void *arg) {
         s_calibrating = true;
         s_calibrate_cancel = false;
         pthread_mutex_unlock(&s_mu);
-        calibrate(which);
+        calibrate(which, NULL);
         tell_still();
         pthread_mutex_lock(&s_mu);
         s_calibrating = false;
@@ -727,6 +780,21 @@ static void *step_thread(void *arg) {
                 save_pos();
                 s_dirty = false;
             }
+            bool due[MS6_AXES];
+            long wait_ms = 0;
+            if (s_health == MS6_HEALTHY && calibration_due_locked(due, &wait_ms)) {
+                recalibrate_locked(due);
+                continue;
+            }
+            if (wait_ms > 0) {
+                // A calibration is due once the head has stood still long
+                // enough. Look again shortly, so a verb that arrives meanwhile
+                // is taken within this sleep.
+                pthread_mutex_unlock(&s_mu);
+                io->sleep_ms(wait_ms < MS6_POLL_IDLE_MS ? wait_ms : MS6_POLL_IDLE_MS);
+                pthread_mutex_lock(&s_mu);
+                continue;
+            }
             pthread_cond_wait(&s_cv, &s_mu);
             continue;
         }
@@ -765,6 +833,8 @@ static void *step_thread(void *arg) {
             s_pos[axis] += dir * seg.count;
             s_dirty = true;
         }
+        s_travelled[axis] += seg.count;
+        s_moved_at = io->now_ms();
         if (s_dir[axis] == dir) {
             s_done[axis] += seg.count;   // the same move, further up its ramp
         }
@@ -838,6 +908,8 @@ static bool ms6_open(void) {
     s_coil = 0;
     s_goto = 0;
     s_in_segment = false;
+    s_travelled[MS6_PAN] = s_travelled[MS6_TILT] = 0;
+    s_moved_at = io->now_ms();
     s_health = MS6_HEALTHY;
     s_probe_wanted = false;
     s_dirty = s_pos_saved = false;
