@@ -259,7 +259,10 @@ while the table was measured approaching each point from the wide side. With
 back tele as many, all inside the one move, so the zoom comes to rest approached from
 wide. Set it above the slack. Near the wide end the zoom-out carries on only as far as
 there is room, and a zoom-out that ends at the wide end comes back by nothing. Any
-command while it carries on or comes back ends it where it is.
+command while it carries on or comes back ends it where it is. That includes a second
+stop, such as an ONVIF Stop sent after a timed move or a button released after the
+move's deadline has already stopped it. The zoom then keeps its slack, and its count
+stays exact.
 
 This example is an NT98566 camera with an AN41908 on SPI 1, VD_FZ on GPIO 227 and no
 done signal. The travels, the magnification and the table were measured on its lens,
