@@ -444,6 +444,22 @@ TEST reopened_lens_stays_where_it_was(void) {
     PASS();
 }
 
+// A pulse the GPIO did not give moved nothing, so the count stays where the lens is.
+TEST failed_pulse_is_not_counted(void) {
+    open_board();
+    ASSERT(ACT.open());
+    wait_idle();
+    ASSERT_EQ(300, ACT.focus_pos());
+    fake_strobe_fails(true);
+    ASSERT(ACT.emit(PTZ_FAR, 0));
+    msleep(50);
+    ASSERT(ACT.emit(PTZ_STOP, 0));
+    wait_idle();
+    ASSERT_EQ(300 * 20, fake_pos(1));
+    ASSERT_EQ(300, ACT.focus_pos());
+    PASS();
+}
+
 TEST board_needs_its_bus(void) {
     open_board();
     fake_device_present(false);
@@ -461,5 +477,6 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(zoom_carries_focus_along_the_curve);
     RUN_TEST(manual_focus_is_kept_through_a_zoom_and_stops_hold);
     RUN_TEST(reopened_lens_stays_where_it_was);
+    RUN_TEST(failed_pulse_is_not_counted);
     RUN_TEST(board_needs_its_bus);
 }

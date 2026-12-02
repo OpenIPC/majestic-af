@@ -249,10 +249,11 @@ static void mmio_w(uint32_t a, uint32_t v) { volatile uint32_t *r = reg(a); if (
 static void gpio_set(int g, int pin, bool lvl) {
     mmio_w(GPIO_BASE(g) + (1u << (pin + 2)), lvl ? (1u << pin) : 0);
 }
-static void vd_fz_pulse(void) {
+static bool vd_fz_pulse(void) {
     gpio_set(VD_GRP, VD_PIN, true);
     usleep(1000);
     gpio_set(VD_GRP, VD_PIN, false);
+    return true;
 }
 static void clear_isr(int bit) { mmio_w(INTR_CLR, mmio_r(INTR_CLR) | (1u << bit)); }
 static int poll_done(int bit, int timeout_us) {
@@ -440,10 +441,16 @@ static bool strobe_open(int gpio) {
     return true;
 }
 
-static void gpio_strobe(void) {
-    if (write(strobe_fd, "1", 1) != 1) return;
-    usleep(1000);
-    if (write(strobe_fd, "0", 1) != 1) log_e("ms41908: VD_FZ: %s", strerror(errno));
+// A failed fall counts as a failed pulse too: the line stays high, and the next
+// pulse then has no edge to start a burst with.
+static bool gpio_strobe(void) {
+    bool ok = write(strobe_fd, "1", 1) == 1;
+    if (ok) {
+        usleep(1000);
+        ok = write(strobe_fd, "0", 1) == 1;
+    }
+    if (!ok) log_e("ms41908: VD_FZ: %s", strerror(errno));
+    return ok;
 }
 
 static void sysfs_close(void) {
@@ -613,12 +620,15 @@ static bool move_burst(const int step[MS_AXES], const int dir[MS_AXES]) {
     int ch = axis_ch(lead);
     if (s_io->done_clear) s_io->done_clear(ch);
     long long t0 = s_io->now_us();
-    s_io->strobe();
-    if (s_io->done_wait && s_io->done_wait(ch, (MS_BURST_MS - 2) * 1000L))   // bounded by the cadence
+    bool pulsed = s_io->strobe();
+    // The done wait is bounded by the cadence.
+    if (pulsed && s_io->done_wait && s_io->done_wait(ch, (MS_BURST_MS - 2) * 1000L))
         oscin_note(lead_intct, lead_psum, (long)(s_io->now_us() - t0));
+    // The cadence is kept after a failed pulse as well, so a held move on a GPIO that
+    // keeps failing retries once a burst instead of spinning.
     long long budget = (long long)MS_BURST_MS * 1000, spent = s_io->now_us() - t0;
     if (spent < budget) s_io->sleep_us((long)(budget - spent));
-    return true;
+    return pulsed;
 }
 
 static bool move_axis(int axis, int dir, int step) {

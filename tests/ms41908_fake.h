@@ -58,4 +58,7 @@ int fake_lost(int ch);
 // motors. Used to stop a held move after a known number of bursts.
 void fake_at_burst(int n, void (*fn)(void));
 
+// Every VD_FZ pulse from now on fails: no motor turns, nothing is logged.
+void fake_strobe_fails(bool fails);
+
 #endif

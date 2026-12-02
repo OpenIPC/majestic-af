@@ -215,7 +215,7 @@ typedef struct MsIo {
     bool (*open)(const MsBoard *b);
     void (*close)(void);
     bool (*xfer)(const unsigned char tx[3], unsigned char rx[3]);   // one register
-    void (*strobe)(void);                                           // one VD_FZ pulse
+    bool (*strobe)(void);                                           // one VD_FZ pulse
     // Optional, for a board whose chip signals the end of a burst: clear the
     // channel's done flag before a pulse, and wait up to `us` for it after.
     void (*done_clear)(int ch);

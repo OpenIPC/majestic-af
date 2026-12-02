@@ -23,6 +23,7 @@ static int f_nbursts;
 static int f_pos[2], f_travel[2], f_lost[2];
 static bool f_invert[2];
 static int f_hook_at;
+static bool f_strobe_fails;
 static void (*f_hook)(void);
 
 void fake_reset(void) {
@@ -33,6 +34,7 @@ void fake_reset(void) {
     f_lost[0] = f_lost[1] = 0;
     f_hook = NULL;
     f_hook_at = 0;
+    f_strobe_fails = false;
     pthread_mutex_unlock(&f_mu);
 }
 
@@ -67,9 +69,14 @@ static bool fk_xfer(const unsigned char tx[3], unsigned char rx[3]) {
     return true;
 }
 
-static void fk_strobe(void) {
+static bool fk_strobe(void) {
     void (*hook)(void) = NULL;
     pthread_mutex_lock(&f_mu);
+    if (f_strobe_fails) {
+        f_now += 1000;
+        pthread_mutex_unlock(&f_mu);
+        return false;
+    }
     FakeBurst b = {{0, 0}, {0, 0}};
     for (int ch = 0; ch < 2; ch++) {
         unsigned v = f_regs[ch ? 0x29 : 0x24];
@@ -96,6 +103,7 @@ static void fk_strobe(void) {
     }
     pthread_mutex_unlock(&f_mu);
     if (hook) hook();
+    return true;
 }
 
 static long long fk_now_us(void) {
@@ -190,6 +198,12 @@ int fake_lost(int ch) {
     int n = f_lost[ch];
     pthread_mutex_unlock(&f_mu);
     return n;
+}
+
+void fake_strobe_fails(bool fails) {
+    pthread_mutex_lock(&f_mu);
+    f_strobe_fails = fails;
+    pthread_mutex_unlock(&f_mu);
 }
 
 void fake_at_burst(int n, void (*fn)(void)) {
