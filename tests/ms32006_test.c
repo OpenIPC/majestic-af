@@ -8,6 +8,7 @@
 
 #include <greatest.h>
 
+#include <limits.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -352,6 +353,37 @@ static bool read_text(const char *path, char *buf, size_t cap) {
     return true;
 }
 
+// The position and preset files are written by the stepping thread after the
+// head has stopped, through a temporary file, an fsync and a rename, so they
+// can land after wait_idle() has seen the clock settle (on CI's disks the
+// fsync alone outlasts it). Poll for the expected content instead of reading
+// once. ANY matches whatever the axis holds.
+#define ANY INT_MIN
+static bool wait_pos(int want_pan, int want_tilt) {
+    int pan = 0, tilt = 0;
+    for (int i = 0; i < 4000; i++) {
+        if (read_pos(&pan, &tilt) && (want_pan == ANY || pan == want_pan) &&
+            (want_tilt == ANY || tilt == want_tilt)) {
+            return true;
+        }
+        usleep(1000);
+    }
+    fprintf(stderr, "position file never became %d %d\n", want_pan, want_tilt);
+    return false;
+}
+
+static bool wait_text(const char *path, const char *want) {
+    char text[256] = "";
+    for (int i = 0; i < 4000; i++) {
+        if (read_text(path, text, sizeof text) && !strcmp(text, want)) {
+            return true;
+        }
+        usleep(1000);
+    }
+    fprintf(stderr, "%s holds \"%s\", wanted \"%s\"\n", path, text, want);
+    return false;
+}
+
 static void setup(const char *board, const char *saved) {
     ACT.close();
     fake_reset();
@@ -447,10 +479,7 @@ TEST a_move_writes_the_vendor_sequence(void) {
     ASSERT_EQ(10, fake_writes());
     ASSERT_EQ(1, fake_runs());
     ASSERT_EQ(3560, fake_head(MS6_PAN));
-    int pan, tilt;
-    ASSERT(read_pos(&pan, &tilt));
-    ASSERT_EQ(3560, pan);
-    ASSERT_EQ(620, tilt);
+    ASSERT(wait_pos(3560, 620));
     // The start was told from where the chip was seen running, then the stop.
     ASSERT_EQ(2, reports());
     ASSERT_EQ(1, rep[0].moving);
@@ -532,9 +561,7 @@ TEST a_stop_lands_within_a_segment(void) {
     ASSERT(last.end_us <= (t0 + 1000 + MS6_SEGMENT_MS + 20) * 1000);
     int moved = fake_head(MS6_PAN) - 3680;
     ASSERT(moved > 300);
-    int pan, tilt;
-    ASSERT(read_pos(&pan, &tilt));
-    ASSERT_EQ(fake_head(MS6_PAN), pan);
+    ASSERT(wait_pos(fake_head(MS6_PAN), ANY));
     ASSERT_EQ(0, rep[reports() - 1].moving);
     PASS();
 }
@@ -638,19 +665,14 @@ TEST the_saved_position_survives_a_move_that_counts_nothing(void) {
     ASSERT(open_idle());
     ASSERT(ACT.move_steps(PTZ_LEFT, 100, 0));
     wait_idle();
-    int pan = 0, tilt = 0;
-    ASSERT(read_pos(&pan, &tilt));
-    ASSERT_EQ(-1, pan);
-    ASSERT_EQ(620, tilt);
+    ASSERT(wait_pos(-1, 620));
     setup(TRAVEL, "3680 620\n");
     ASSERT(open_idle());
     fake_clock(false);
     ASSERT(ACT.move_steps(PTZ_RIGHT, 100, 0));
     wait_idle();
     ASSERT_EQ(0, fake_runs());
-    ASSERT(read_pos(&pan, &tilt));
-    ASSERT_EQ(3680, pan);
-    ASSERT_EQ(620, tilt);
+    ASSERT(wait_pos(3680, 620));
     PASS();
 }
 
@@ -680,10 +702,7 @@ TEST calibrating_when_the_board_asks(void) {
     ASSERT(ACT.position(&p, &t, &pk, &tk));
     ASSERT_EQ(0.0, p);
     ASSERT_EQ(0.0, t);
-    int pan, tilt;
-    ASSERT(read_pos(&pan, &tilt));
-    ASSERT_EQ(3680, pan);
-    ASSERT_EQ(620, tilt);
+    ASSERT(wait_pos(3680, 620));
     PASS();
 }
 
@@ -701,10 +720,7 @@ TEST calibrating_only_what_was_not_saved(void) {
         ASSERT_EQ(MS6_PAN, fake_run_at(i).axis);
     }
     ASSERT_EQ(3680, fake_head(MS6_PAN));
-    int pan, tilt;
-    ASSERT(read_pos(&pan, &tilt));
-    ASSERT_EQ(3680, pan);
-    ASSERT_EQ(300, tilt);
+    ASSERT(wait_pos(3680, 300));
     PASS();
 }
 
@@ -719,9 +735,7 @@ TEST presets_set_go_and_clear(void) {
     ASSERT_FALSE(ACT.preset(PTZ_PRESET_GO, 3));   // not set yet
     ASSERT(ACT.preset(PTZ_PRESET_SET, 1));
     wait_idle();   // the stepping thread writes the file
-    char text[256];
-    ASSERT(read_text(MS6_PRESET_PATH, text, sizeof text));
-    ASSERT_STR_EQ("1 3680 620\n", text);
+    ASSERT(wait_text(MS6_PRESET_PATH, "1 3680 620\n"));
     ASSERT(ACT.move_steps(PTZ_RIGHT, 1500, 0));
     ASSERT(ACT.move_steps(PTZ_DOWN, 400, 0));
     wait_idle();
@@ -738,8 +752,7 @@ TEST presets_set_go_and_clear(void) {
     ASSERT_EQ(220, fake_head(MS6_TILT));
     ASSERT(ACT.preset(PTZ_PRESET_CLEAR, 7));
     wait_idle();
-    ASSERT(read_text(MS6_PRESET_PATH, text, sizeof text));
-    ASSERT_STR_EQ("1 3680 620\n", text);
+    ASSERT(wait_text(MS6_PRESET_PATH, "1 3680 620\n"));
     ASSERT_FALSE(ACT.preset(PTZ_PRESET_GO, 7));
     ASSERT_FALSE(ACT.preset(PTZ_PRESET_GO, 0));
     ASSERT_FALSE(ACT.preset(PTZ_PRESET_SET, 256));
@@ -906,9 +919,7 @@ TEST a_failed_set_keeps_the_old_preset(void) {
     ASSERT(open_idle());
     ASSERT_FALSE(ACT.preset(PTZ_PRESET_SET, 4));
     wait_idle();
-    char text[256];
-    ASSERT(read_text(MS6_PRESET_PATH, text, sizeof text));
-    ASSERT_STR_EQ("4 3680 620\n", text);
+    ASSERT(wait_text(MS6_PRESET_PATH, "4 3680 620\n"));
     PASS();
 }
 
@@ -1086,10 +1097,8 @@ TEST close_while_moving(void) {
     ASSERT_EQ(0, fake_reg(MS6_REG_CTRL) & (MS6_GO(MS6_PAN) | MS6_GO(MS6_TILT) | MS6_ICR_BITS));
     ASSERT(reports() >= 2);
     ASSERT_EQ(0, rep[reports() - 1].moving);
-    int pan, tilt;
-    ASSERT(read_pos(&pan, &tilt));
-    ASSERT_EQ(fake_head(MS6_PAN), pan);
-    ASSERT(pan > 3680);
+    ASSERT(wait_pos(fake_head(MS6_PAN), ANY));
+    ASSERT(fake_head(MS6_PAN) > 3680);
     PASS();
 }
 
