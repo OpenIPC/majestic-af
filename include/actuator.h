@@ -80,6 +80,18 @@ typedef struct Actuator {
     // not); NULL for a backend with no stored positions.
     bool (*preset)(enum PtzPresetOp op, int n);
     bool (*has_presets)(void);
+    // Optional: a calibration an operator asks for, which drives the pan/tilt
+    // head into its mechanical stops to take its step count from them again
+    // and leaves it at home. can_calibrate says whether this head can be asked
+    // at all, from what the board says of it, also while it is not open: only
+    // then does the capability line offer `calibrate=1`. calibrate starts one
+    // and returns at once; true when one started or was already running,
+    // false when the motor is not working. calibrating is true while any
+    // calibration runs, whoever started it, and puts `calibrating=1` on the
+    // line. All three NON-BLOCKING; NULL for a backend that cannot calibrate.
+    bool (*can_calibrate)(void);
+    bool (*calibrate)(void);
+    bool (*calibrating)(void);
     // Does this actuator carry the verb at all? (The MS41908M lens has no
     // pan/tilt and no ICR, so it carries only stop/near/far/tele/wide.)
     bool (*has)(enum PtzVerb v);

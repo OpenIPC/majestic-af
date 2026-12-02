@@ -301,6 +301,35 @@ int ms6_clamp(int pos, int dir, int want, int travel) {
 
 int ms6_calibrate_steps(int travel) { return travel > 0 ? travel + travel / 8 + 8 : 0; }
 
+long long ms6_segment_max_us(Ms6Segment s) {
+    return MS6_STUCK_MS * 1000LL + MS6_STUCK_TIMES * ms6_run_us(s.count, s.hz) +
+           MS6_STUCK_MS * 1000LL + MS6_SEGMENT_SLACK_MS * 1000LL;
+}
+
+// `steps` of `axis` toward `top_hz` from rest, as the stepping thread runs them.
+static long long counted_us(const Ms6Config *c, int axis, int top_hz, int steps) {
+    long long us = 0;
+    for (int done = 0; done < steps;) {
+        Ms6Segment s = ms6_plan(c, axis, top_hz, done, steps - done);
+        if (s.count <= 0) {
+            break;
+        }
+        us += ms6_segment_max_us(s);
+        done += s.count;
+    }
+    return us;
+}
+
+long ms6_calibrate_ms(const Ms6Config *c, int axis) {
+    int travel = c->travel[axis];
+    if (travel <= 0) {
+        return 0;
+    }
+    long long us = counted_us(c, axis, ms6_calibrate_hz(c, axis), ms6_calibrate_steps(travel)) +
+                   counted_us(c, axis, c->speed[axis], travel);
+    return (long)((us + 999) / 1000);
+}
+
 double ms6_norm_pos(const Ms6Config *c, int axis, int pos) {
     int travel = c->travel[axis];
     if (travel <= 0) {

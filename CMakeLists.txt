@@ -151,7 +151,7 @@ if(NOT CMAKE_CROSSCOMPILING)
         set(MS6_STATE_DIR "/dev/shm/ms32006-${_ms6_tag}")
         file(MAKE_DIRECTORY "${MS6_STATE_DIR}")
     endif()
-    target_compile_definitions(ms32006_test PRIVATE FILE_BASENAME="ms32006"
+    target_compile_definitions(ms32006_test PRIVATE FILE_BASENAME="ms32006" MS6_TEST_HOOKS=1
         MS6_CONF_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-ms32006.conf"
         MS6_POS_PATH="${MS6_STATE_DIR}/test-ms32006.pos"
         MS6_PRESET_PATH="${MS6_STATE_DIR}/test-ms32006.presets")

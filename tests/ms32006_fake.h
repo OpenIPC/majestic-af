@@ -86,5 +86,8 @@ void fake_stall_above(int axis, int hz);
 // stuck chip never ends a count.
 void fake_fail_after(int transfers);
 void fake_stick(bool on);
+// Every count takes `pct` percent of the time its period says (100: as it
+// says), as a chip whose clock runs slow would.
+void fake_late(int pct);
 
 #endif

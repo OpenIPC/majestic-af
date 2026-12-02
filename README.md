@@ -94,7 +94,17 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   calibrates it too. Where a travel is known the head has presets: a preset stores the
   counted position, in `/etc/ms32006.presets` (or `preset_file`), and a go-to drives
   pan and then tilt back to it. Preset 1 is home: calibration ends there, and until an
-  operator stores it, home is the middle of the travel. A go-to of the whole pan travel takes longer than
+  operator stores it, home is the middle of the travel. An operator can ask for a
+  calibration at any time (`ptz` command `calibrate`, at `/ptz?move=calibrate`), offered as
+  ` calibrate=1` on the capability line wherever an axis has a travel; the board's
+  `calibrate` key only decides whether the head is calibrated unprompted at open. It
+  covers every axis with a travel, an axis left without a position by a seek that did
+  not finish included, and ends at home. Asked for while the head calibrates by itself,
+  that seek is widened to every axis and ends at home. While any calibration runs the line carries
+  ` calibrating=1`, the pan/tilt verbs and presets answer `unavailable`, `ptzpos` leaves
+  the axes out, and the seek is reported as one move on both axes with its longest
+  time. A stop ends only the one at open: the WebUI sends a stop on every button
+  release. A go-to of the whole pan travel takes longer than
   `ptz.presetMs`; the head goes on to the preset and reports its own motion.
   `day` and `night` pulse the filter coil for 300 ms with the motor
   idle, between two segments of a move in progress, which then goes on. majestic's

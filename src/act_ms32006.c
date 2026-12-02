@@ -25,8 +25,9 @@
 // travel known, the position is taken from the file the last run saved or
 // counted from a calibration seek into the stops, and every move is then clamped
 // short of them. The seek runs at open only where the board file asks for it
-// (calibrate=1) and only on an axis the saved file did not vouch for. Without one
-// or the other the axis moves unclamped and reports no position.
+// (calibrate=1) and only on an axis the saved file did not vouch for, and at
+// any time an operator asks for one. Without a travel the axis moves
+// unclamped and reports no position.
 
 #include "act_ms32006.h"
 #include "actuator.h"
@@ -44,6 +45,22 @@
 #include <unistd.h>
 
 #include <majestic/log.h>
+
+// Points the unit test can hold the stepping thread or close() at, to land a
+// request inside a window the model's clock cannot reach: the position file
+// written at the end of a calibration, and close() waiting for the thread.
+// ms6_test_waiting says whether the stepping thread is waiting for work with
+// none given it since, which the model's standing clock alone cannot tell on
+// a loaded machine: a thread not scheduled for a while looks the same.
+#ifdef MS6_TEST_HOOKS
+void ms6_test_saved(void);
+void ms6_test_joining(void);
+void ms6_test_waiting(bool waiting);
+#else
+static inline void ms6_test_saved(void) {}
+static inline void ms6_test_joining(void) {}
+static inline void ms6_test_waiting(bool waiting) { (void)waiting; }
+#endif
 
 // ---- the I2C device ---------------------------------------------------------
 
@@ -141,6 +158,12 @@ void ms32006_set_io(const Ms6Io *test_io) { io = test_io ? test_io : &real_io; }
 static pthread_mutex_t s_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t s_cv = PTHREAD_COND_INITIALIZER;
 static pthread_t s_thread;
+
+// Give the stepping thread work. Under s_mu.
+static void wake_locked(void) {
+    ms6_test_waiting(false);
+    pthread_cond_signal(&s_cv);
+}
 static bool s_thread_valid = false;
 static int s_run = 0;
 static bool s_open = false;
@@ -154,15 +177,22 @@ static int s_done[MS6_AXES];    // steps into the move, which is where the ramp 
 static unsigned s_gen[MS6_AXES];
 static int s_cur = MS6_PAN;     // the axis whose move is in progress
 static int s_pos[MS6_AXES];
-// Per axis, under s_mu. "known": s_pos is a physical position. "lost": the
-// board asked for a seek and it did not finish, so the axis is refused moves
-// until a restart calibrates it.
+// Per axis, under s_mu. "known": s_pos is a physical position. "lost": a seek
+// did not finish, so the axis is refused moves until a calibration that does.
 static bool s_known[MS6_AXES];
 static bool s_lost[MS6_AXES];
 static bool s_calibrating = false;
 static bool s_starting = false;
 static bool s_calibrate_cancel = false;
-static bool s_calibrate_auto = false;   // the seek in progress is a recalibration
+// The seek in progress is one a stop does not end: a recalibration, or one an
+// operator asked for. Only the one at start-up can be stopped.
+static bool s_calibrate_held = false;
+// An operator asked for a calibration and the stepping thread has not begun it.
+static bool s_calibrate_asked = false;
+// The seek in progress covers every axis with a travel and ends at home, as
+// an operator's does. One the head began by itself is extended to this when
+// an operator asks during it.
+static bool s_calibrate_full = false;
 static bool s_presets_dirty = false;    // the preset file is behind s_preset
 static bool s_dirty = false;
 static bool s_pos_saved = false;
@@ -455,12 +485,20 @@ static int busy(int axis) {
 // run it has moved nothing, and nothing is reported.
 static bool s_told_moving = false;
 static int s_told_axis = MS6_PAN;
+// When the calibration seek in progress will be over at the latest, or 0 when
+// none is: a seek is one move to the core, with an end it can count on.
+static long long s_seek_end_ms = 0;
 
 static void tell_moving(int axis) {
     if (!s_told_moving) {
         s_told_moving = true;
         s_told_axis = axis;
-        ptz_motion_report(1, axis, -1);
+        long upper = -1;
+        if (s_seek_end_ms) {
+            long long left = s_seek_end_ms - io->now_ms();
+            upper = left > 0 ? (long)left : 1;
+        }
+        ptz_motion_report(1, axis, upper);
     } else if (s_told_axis != axis) {
         s_told_axis = -1;
     }
@@ -482,7 +520,7 @@ static enum Ran run_segment(int axis, int dir_bit, Ms6Segment s, int tell) {
     unsigned char rcount = MS6_REG_COUNT_LO(axis), rarm = MS6_REG_ARM(axis);
     int b = busy(axis);
     for (long long t0 = io->now_ms(); b == 1; b = busy(axis)) {
-        if (io->now_ms() - t0 > 1000) {
+        if (io->now_ms() - t0 > MS6_STUCK_MS) {
             return RAN_STUCK;
         }
         io->sleep_ms(MS6_POLL_MS);
@@ -503,10 +541,12 @@ static enum Ran run_segment(int axis, int dir_bit, Ms6Segment s, int tell) {
 
     // A chip with no clock reads its GO bit back clear at once, so the first
     // look decides whether it runs. After that the count is left to finish,
-    // with four times its length and a second before it is called stuck.
+    // with four times its length and a second before it is called stuck. A
+    // calibration's bound (ms6_segment_max_us) allows each segment all of
+    // this, so the core is never told a seek is over while it still runs.
     long long t0 = io->now_ms();
     long long eta = t0 + ms6_run_us(s.count, s.hz) / 1000;
-    long long deadline = t0 + 4 * (eta - t0) + 1000;
+    long long deadline = t0 + MS6_STUCK_TIMES * (eta - t0) + MS6_STUCK_MS;
     bool ran = false;
     for (;;) {
         b = busy(axis);
@@ -606,43 +646,101 @@ static int preset_target(int n, int axis) {
     return p;
 }
 
-// Drive each axis in `which` into its stop at 0 (left, and down: tilt seeks
-// the bottom stop, the way gravity helps it), then to `back` where it is
-// given (>= 0) and to home (preset_target) otherwise. The seek is one bounded
-// run of the travel and an eighth more at the calibration rate, so the stop
-// is met once and not ground into. Called without s_mu; marks each axis
-// known as it arrives, and every axis it did not finish lost.
-static void calibrate(const bool which[MS6_AXES], const int back[MS6_AXES]) {
-    log_i("ms32006: calibrating%s%s", which[MS6_PAN] ? " pan" : "", which[MS6_TILT] ? " tilt" : "");
-    bool ok = true;
-    for (int a = 0; a < MS6_AXES && ok; a++) {
-        if (which[a]) {
-            ok = seek(a, -1, ms6_calibrate_steps(s_cfg.travel[a]), ms6_calibrate_hz(&s_cfg, a));
-        }
+// The calibration in progress, under s_mu: the axes it covers, where each
+// goes once it has met its stop (-1: home), and how far each has got. An
+// operator's request extends one the head began by itself (ms6_calibrate), so
+// these change while it runs.
+static bool s_cal_which[MS6_AXES];
+static int s_cal_back[MS6_AXES];
+static bool s_cal_zeroed[MS6_AXES];   // has met its stop, and is counted from it
+static bool s_cal_placed[MS6_AXES];   // has reached where it goes
+static int s_cal_at[MS6_AXES];        // where it is, once zeroed
+static bool s_cal_done = false;       // nothing is left to do: too late to extend
+static bool s_cal_failed = false;     // with s_cal_done: it stopped short
+
+// The longest the calibration of the axes in `which` can take, in ms. One
+// that can still be extended is allowed a whole calibration of every axis
+// more, which covers anything an extension adds: an axis not yet covered is
+// sought and placed, and one already placed goes on to home, a move no longer
+// than its travel. Under s_mu.
+static long calibration_bound_locked(const bool which[MS6_AXES], bool extensible) {
+    long bound = 0;
+    for (int a = 0; a < MS6_AXES; a++) {
+        bound += which[a] ? ms6_calibrate_ms(&s_cfg, a) : 0;
+        bound += extensible && limited(a) ? ms6_calibrate_ms(&s_cfg, a) : 0;
     }
-    for (int a = 0; a < MS6_AXES && ok; a++) {
-        if (!which[a]) {
+    return bound;
+}
+
+// Where `axis` goes once it has met its stop. Under s_mu.
+static int cal_target_locked(int axis) {
+    int to = s_cal_back[axis] >= 0 ? s_cal_back[axis] : preset_target(MS6_HOME_PRESET, axis);
+    return to >= 0 ? to : s_cfg.travel[axis] / 2;
+}
+
+// Drive each axis of s_cal_which into its stop at 0 (left, and down: tilt
+// seeks the bottom stop, the way gravity helps it), then to s_cal_back where
+// it is given and to home (preset_target) otherwise. The axes meet their stops
+// first, pan before tilt, and then go where they go, so an axis added on the
+// way is taken in turn. The seek is one bounded run of the travel and an
+// eighth more at the calibration rate, so the stop is met once and not ground
+// into. Called without s_mu; marks each axis known as it arrives, and every
+// axis it did not finish lost.
+static void calibrate(void) {
+    bool ok = true;
+    for (;;) {
+        pthread_mutex_lock(&s_mu);
+        int a = -1, to = -1;
+        for (int x = 0; x < MS6_AXES && a < 0; x++) {
+            a = s_cal_which[x] && !s_cal_zeroed[x] ? x : -1;
+        }
+        for (int x = 0; x < MS6_AXES && a < 0; x++) {
+            if (s_cal_which[x] && !s_cal_placed[x]) {
+                a = x;
+                to = cal_target_locked(x);
+            }
+        }
+        s_cal_done = a < 0;
+        int from = a >= 0 ? s_cal_at[a] : 0;
+        pthread_mutex_unlock(&s_mu);
+        if (a < 0) {
+            break;
+        }
+        if (to < 0) {
+            ok = seek(a, -1, ms6_calibrate_steps(s_cfg.travel[a]), ms6_calibrate_hz(&s_cfg, a));
+            if (!ok) {
+                break;
+            }
+            pthread_mutex_lock(&s_mu);
+            s_cal_zeroed[a] = true;
+            s_cal_at[a] = 0;
+            pthread_mutex_unlock(&s_mu);
             continue;
         }
-        pthread_mutex_lock(&s_mu);
-        int to = back && back[a] >= 0 ? back[a] : preset_target(MS6_HOME_PRESET, a);
-        pthread_mutex_unlock(&s_mu);
-        to = to >= 0 ? to : s_cfg.travel[a] / 2;
-        ok = seek(a, 1, to, s_cfg.speed[a]);
-        if (ok) {
-            pthread_mutex_lock(&s_mu);
-            s_pos[a] = to;
-            s_known[a] = true;
-            s_travelled[a] = 0;
-            pthread_mutex_unlock(&s_mu);
+        int d = to - from;
+        ok = d == 0 || seek(a, d > 0 ? 1 : -1, d > 0 ? d : -d, s_cfg.speed[a]);
+        if (!ok) {
+            break;
         }
+        pthread_mutex_lock(&s_mu);
+        s_cal_at[a] = to;
+        // An extension during the move may have sent the axis on to home.
+        s_cal_placed[a] = cal_target_locked(a) == to;
+        s_pos[a] = to;
+        s_known[a] = true;
+        s_lost[a] = false;
+        s_travelled[a] = 0;
+        pthread_mutex_unlock(&s_mu);
     }
+    s_seek_end_ms = 0;
     pthread_mutex_lock(&s_mu);
+    s_cal_done = true;
+    s_cal_failed = !ok;
     for (int a = 0; a < MS6_AXES; a++) {
-        if (which[a] && !s_known[a]) {
+        if (s_cal_which[a] && !s_known[a]) {
             s_lost[a] = true;
-            log_w("ms32006: %s did not finish calibrating%s; it stays still until majestic "
-                  "restarts and calibrates it again",
+            log_w("ms32006: %s did not finish calibrating%s; it stays still until it is "
+                  "calibrated again",
                   axis_name(a), s_calibrate_cancel ? " (stopped)" : "");
         }
     }
@@ -651,6 +749,7 @@ static void calibrate(const bool which[MS6_AXES], const int back[MS6_AXES]) {
         log_i("ms32006: calibrated, at %d/%d", s_pos[MS6_PAN], s_pos[MS6_TILT]);
     }
     pthread_mutex_unlock(&s_mu);
+    ms6_test_saved();
 }
 
 static bool arm_locked(enum PtzVerb v, int speed, int steps);
@@ -692,6 +791,44 @@ static bool calibration_due_locked(bool due[MS6_AXES], long *wait_ms) {
     return false;
 }
 
+// calibrate() the axes in `which`, with their positions withdrawn until the
+// seek gives them back. `back` as s_cal_back, or NULL for home on every axis.
+// `held`: a stop does not end it. `full`: an operator asked for it, so it
+// covers every axis already and ends at home. Called with s_mu held, on the
+// stepping thread, between segments; returns with it held.
+static void calibrate_locked(const bool which[MS6_AXES], const int back[MS6_AXES], bool held,
+                             bool full) {
+    log_i("ms32006: calibrating%s%s", which[MS6_PAN] ? " pan" : "", which[MS6_TILT] ? " tilt" : "");
+    for (int a = 0; a < MS6_AXES; a++) {
+        if (which[a]) {
+            s_known[a] = false;
+        }
+        s_cal_which[a] = which[a];
+        s_cal_back[a] = back ? back[a] : -1;
+        s_cal_zeroed[a] = s_cal_placed[a] = false;
+        s_cal_at[a] = 0;
+    }
+    s_cal_done = s_cal_failed = false;
+    forget_saved_pos();   // the seek moves the head; the file comes back after it
+    s_calibrating = true;
+    s_calibrate_held = held;
+    s_calibrate_full = full;
+    s_calibrate_cancel = false;
+    s_calibrate_asked = false;
+    s_seek_end_ms = io->now_ms() + calibration_bound_locked(which, !full);
+    pthread_mutex_unlock(&s_mu);
+    // A move the seek replaced has stopped by now, so the seek starts a move
+    // of its own at the core, the one its bound belongs to.
+    tell_still();
+    calibrate();
+    tell_still();
+    pthread_mutex_lock(&s_mu);
+    s_calibrating = false;
+    s_calibrate_held = false;
+    s_calibrate_full = false;
+    s_moved_at = io->now_ms();
+}
+
 // Calibrate the axes that are due and put the head back where it stood.
 // Called with s_mu held, on the stepping thread, with the head still; returns
 // with it held.
@@ -702,20 +839,26 @@ static void recalibrate_locked(const bool due[MS6_AXES]) {
         if (due[a]) {
             log_i("ms32006: %s has turned %ld steps since its last calibration", axis_name(a),
                   s_travelled[a]);
-            s_known[a] = false;
         }
     }
-    forget_saved_pos();
-    s_calibrating = true;
-    s_calibrate_auto = true;
-    s_calibrate_cancel = false;
-    pthread_mutex_unlock(&s_mu);
-    calibrate(due, back);
-    tell_still();
-    pthread_mutex_lock(&s_mu);
-    s_calibrating = false;
-    s_calibrate_auto = false;
-    s_moved_at = io->now_ms();
+    calibrate_locked(due, back, true, false);
+}
+
+// The calibration an operator asked for: every axis with a travel, lost ones
+// included, which is how an axis whose seek failed gets its position back
+// without a restart. It ends at home. Under s_mu, as calibrate_locked().
+static void operator_calibrate_locked(void) {
+    if (s_health != MS6_HEALTHY) {
+        // The chip failed between the request and now; the fault is logged.
+        s_calibrate_asked = false;
+        return;
+    }
+    bool which[MS6_AXES];
+    for (int a = 0; a < MS6_AXES; a++) {
+        which[a] = limited(a);
+    }
+    log_i("ms32006: calibration asked for");
+    calibrate_locked(which, NULL, true, true);
 }
 
 // Write the preset file from a copy, with s_mu released. Called and returns
@@ -742,15 +885,10 @@ static void *step_thread(void *arg) {
         which[a] = s_cfg.calibrate && limited(a) && !s_known[a];
         any = any || which[a];
     }
-    if (any) {
-        forget_saved_pos();   // the seek moves the head; the file comes back after it
-        s_calibrating = true;
-        s_calibrate_cancel = false;
-        pthread_mutex_unlock(&s_mu);
-        calibrate(which, NULL);
-        tell_still();
-        pthread_mutex_lock(&s_mu);
-        s_calibrating = false;
+    if (s_calibrate_asked) {
+        operator_calibrate_locked();   // covers every axis the start-up would
+    } else if (any) {
+        calibrate_locked(which, NULL, false, false);
     }
     s_starting = false;
     while (s_run) {
@@ -791,6 +929,10 @@ static void *step_thread(void *arg) {
             flush_presets_locked();
             continue;
         }
+        if (s_calibrate_asked) {
+            operator_calibrate_locked();
+            continue;
+        }
         if (s_goto) {
             goto_locked();
             continue;
@@ -828,7 +970,9 @@ static void *step_thread(void *arg) {
                 pthread_mutex_lock(&s_mu);
                 continue;
             }
+            ms6_test_waiting(true);
             pthread_cond_wait(&s_cv, &s_mu);
+            ms6_test_waiting(false);
             continue;
         }
         int left = s_left[axis];
@@ -945,7 +1089,9 @@ static bool ms6_open(void) {
     s_goto = 0;
     s_in_segment = false;
     s_presets_dirty = false;
-    s_calibrate_auto = false;
+    s_calibrate_held = false;
+    s_calibrate_asked = false;
+    s_calibrate_full = false;
     s_travelled[MS6_PAN] = s_travelled[MS6_TILT] = 0;
     s_moved_at = io->now_ms();
     s_health = MS6_HEALTHY;
@@ -953,6 +1099,7 @@ static bool ms6_open(void) {
     s_dirty = s_pos_saved = false;
     s_run = 1;
     s_starting = true;
+    ms6_test_waiting(false);
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 0x10000);
@@ -976,13 +1123,15 @@ static void ms6_close(void) {
     pthread_mutex_lock(&s_mu);
     s_dir[MS6_PAN] = s_dir[MS6_TILT] = 0;
     s_run = 0;
-    pthread_cond_signal(&s_cv);
+    wake_locked();
     bool join = s_thread_valid;
     pthread_t t = s_thread;
     s_thread_valid = false;
     pthread_mutex_unlock(&s_mu);
     if (join) {
+        ms6_test_joining();
         pthread_join(t, NULL);   // the thread finishes its segment or its pulse, then saves
+        ms6_test_waiting(true);   // no thread, so nothing to wait for
     }
     pthread_mutex_lock(&s_mu);
     if (s_open) {
@@ -993,16 +1142,20 @@ static void ms6_close(void) {
     pthread_mutex_unlock(&s_mu);
 }
 
+// A calibration asked for counts as running from the request on, so nothing
+// else is armed in the moment before the stepping thread takes it. Under s_mu.
+static bool calibrating_locked(void) { return s_calibrating || s_calibrate_asked; }
+
 // Whether a verb other than stop can be taken at all right now. A chip that
 // does not run is asked again in the background, so the refusal ends once
 // its clock is back. Under s_mu.
 static bool usable_locked(void) {
-    if (!s_open || s_starting || s_calibrating) {
+    if (!s_open || s_starting || calibrating_locked()) {
         return false;
     }
     if (s_health != MS6_HEALTHY) {
         s_probe_wanted = true;
-        pthread_cond_signal(&s_cv);
+        wake_locked();
         return false;
     }
     return true;
@@ -1040,11 +1193,12 @@ static bool ms6_emit(enum PtzVerb v, int speed) {
         s_dir[MS6_PAN] = s_dir[MS6_TILT] = 0;
         s_left[MS6_PAN] = s_left[MS6_TILT] = -1;
         // A stop ends a calibration the board asked for at start, as it
-        // always has. One the head began by itself after enough travel runs to
-        // its end: the WebUI sends a stop on every button release, even for a
-        // move the head refused because it was calibrating, and an
-        // abandoned seek leaves the axis with no position until a restart.
-        if (s_calibrating && !s_calibrate_auto) {
+        // always has. One the head began by itself after enough travel, or
+        // one an operator asked for, runs to its end: the WebUI sends a stop
+        // on every button release, even for a move the head refused because
+        // it was calibrating, and an abandoned seek leaves the axis with no
+        // position.
+        if (s_calibrating && !s_calibrate_held) {
             s_calibrate_cancel = true;
         }
     } else if (v == PTZ_DAY || v == PTZ_NIGHT) {
@@ -1056,7 +1210,7 @@ static bool ms6_emit(enum PtzVerb v, int speed) {
         // could leave the filter halfway. Night mode sends the verb once per
         // switch, so during start-up or a calibration it is kept and pulsed
         // when the seek is over.
-        ok = s_open && (s_starting || s_calibrating || usable_locked());
+        ok = s_open && (s_starting || calibrating_locked() || usable_locked());
         if (ok) {
             s_coil = v == PTZ_DAY ? MS6_ICR_DAY : MS6_ICR_NIGHT;
         }
@@ -1064,7 +1218,7 @@ static bool ms6_emit(enum PtzVerb v, int speed) {
         ok = arm_locked(v, speed, -1);
         s_goto = ok ? 0 : s_goto;   // a move replaces a go-to not yet armed
     }
-    pthread_cond_signal(&s_cv);   // wake the stepping thread; never blocks
+    wake_locked();   // wake the stepping thread; never blocks
     pthread_mutex_unlock(&s_mu);
     return ok;
 }
@@ -1074,7 +1228,7 @@ static bool ms6_move_steps(enum PtzVerb v, int steps, int speed) {
     bool ok = steps > 0 && arm_locked(v, speed, steps);
     if (ok) {
         s_goto = 0;
-        pthread_cond_signal(&s_cv);
+        wake_locked();
     }
     pthread_mutex_unlock(&s_mu);
     return ok;
@@ -1093,8 +1247,8 @@ static long ms6_step_time(enum PtzVerb v, int speed) {
 // count at the end of the last segment, at most MS6_SEGMENT_MS old.
 static bool ms6_position(double *pan, double *tilt, bool *pan_known, bool *tilt_known) {
     pthread_mutex_lock(&s_mu);
-    *pan_known = s_open && !s_calibrating && limited(MS6_PAN) && s_known[MS6_PAN];
-    *tilt_known = s_open && !s_calibrating && limited(MS6_TILT) && s_known[MS6_TILT];
+    *pan_known = s_open && !calibrating_locked() && limited(MS6_PAN) && s_known[MS6_PAN];
+    *tilt_known = s_open && !calibrating_locked() && limited(MS6_TILT) && s_known[MS6_TILT];
     if (*pan_known) {
         *pan = ms6_norm_pos(&s_cfg, MS6_PAN, s_pos[MS6_PAN]);
     }
@@ -1118,10 +1272,12 @@ static bool ms6_preset(enum PtzPresetOp op, int n) {
     bool ok = false;
     bool any = false;
     int *p = s_preset[n];
-    if (op == PTZ_PRESET_CLEAR && s_open) {
+    // A clear waits for a calibration as well: home is preset 1, and the seek
+    // reads where it ends from it.
+    if (op == PTZ_PRESET_CLEAR && s_open && !calibrating_locked()) {
         p[MS6_PAN] = p[MS6_TILT] = -1;
         s_presets_dirty = true;
-        pthread_cond_signal(&s_cv);
+        wake_locked();
         ok = true;
     } else if (op == PTZ_PRESET_SET && usable_locked()) {
         int at[MS6_AXES];
@@ -1135,7 +1291,7 @@ static bool ms6_preset(enum PtzPresetOp op, int n) {
             p[MS6_PAN] = at[MS6_PAN];
             p[MS6_TILT] = at[MS6_TILT];
             s_presets_dirty = true;
-            pthread_cond_signal(&s_cv);
+            wake_locked();
             log_i("ms32006: preset %d is %d/%d", n, p[MS6_PAN], p[MS6_TILT]);
         }
     } else if (op == PTZ_PRESET_GO && usable_locked()) {
@@ -1147,7 +1303,7 @@ static bool ms6_preset(enum PtzPresetOp op, int n) {
             s_dir[MS6_PAN] = s_dir[MS6_TILT] = 0;
             s_left[MS6_PAN] = s_left[MS6_TILT] = -1;
             s_goto = n;
-            pthread_cond_signal(&s_cv);
+            wake_locked();
         }
     }
     pthread_mutex_unlock(&s_mu);
@@ -1174,10 +1330,92 @@ static bool ms6_admits(enum PtzVerb v) {
     pthread_mutex_lock(&s_mu);
     // Day and night are kept through start-up and calibration (ms6_emit), so
     // they are admitted then as well.
-    bool held = (v == PTZ_DAY || v == PTZ_NIGHT) && s_open && (s_starting || s_calibrating);
+    bool held = (v == PTZ_DAY || v == PTZ_NIGHT) && s_open && (s_starting || calibrating_locked());
     bool ok = held || (usable_locked() && !(ms6_verb_axis(v, &axis, &dir) && s_lost[axis]));
     pthread_mutex_unlock(&s_mu);
     return ok;
+}
+
+// The board's `calibrate` key does not enter into it: that key says whether
+// the head may be driven into its stops unprompted, at open. An operator who
+// asks has prompted it. The board file is read on every open attempt, so this
+// still answers while the chip is not working, and the request is then
+// refused as unavailable.
+static bool ms6_can_calibrate(void) {
+    pthread_mutex_lock(&s_mu);
+    bool r = limited(MS6_PAN) || limited(MS6_TILT);
+    pthread_mutex_unlock(&s_mu);
+    return r;
+}
+
+// An operator asked during a seek the head began by itself, which covers only
+// some axes, or goes back to where the head stood. It now covers every axis
+// with a travel and ends at home, and a stop no longer ends it. An axis it has
+// already taken to its stop is not taken there again. calibrate() picks the
+// changes up between segments, and the bound it was reported with already
+// allows for them (calibration_bound_locked). Under s_mu.
+static void extend_calibration_locked(void) {
+    for (int a = 0; a < MS6_AXES; a++) {
+        if (!limited(a)) {
+            continue;
+        }
+        if (!s_cal_which[a]) {
+            s_cal_which[a] = true;
+            s_cal_zeroed[a] = s_cal_placed[a] = false;
+            s_known[a] = false;
+        }
+        if (s_cal_back[a] >= 0) {
+            s_cal_back[a] = -1;
+            s_cal_placed[a] = false;
+        }
+    }
+    s_calibrate_held = true;
+    s_calibrate_full = true;
+    log_i("ms32006: calibration asked for during one in progress; it now covers every axis and "
+          "ends at home");
+}
+
+// Taken by the stepping thread between segments (operator_calibrate_locked),
+// after the move in progress, which ends here.
+static bool ms6_calibrate(void) {
+    pthread_mutex_lock(&s_mu);
+    bool ok = false;
+    if (!s_open || !(limited(MS6_PAN) || limited(MS6_TILT))) {
+        ok = false;
+    } else if (s_calibrating) {
+        // No second seek beside the one running. One a stop ends, or that
+        // has ended short, is followed by the one asked for. One that has
+        // done all its steps has calibrated every axis it was going to and is
+        // only writing the position down, which can take a while on flash;
+        // the request gets its answer and nothing more. Otherwise the running
+        // one becomes the operator's.
+        if (s_cal_done ? s_cal_failed : s_calibrate_cancel) {
+            s_calibrate_asked = true;
+        } else if (!s_cal_done && !s_calibrate_full) {
+            extend_calibration_locked();
+        }
+        ok = true;
+    } else if (s_calibrate_asked) {
+        ok = true;
+    } else if (s_health != MS6_HEALTHY) {
+        s_probe_wanted = true;   // as usable_locked(): asked again in the background
+    } else {
+        s_calibrate_asked = true;
+        s_goto = 0;
+        s_dir[MS6_PAN] = s_dir[MS6_TILT] = 0;
+        s_left[MS6_PAN] = s_left[MS6_TILT] = -1;
+        ok = true;
+    }
+    wake_locked();
+    pthread_mutex_unlock(&s_mu);
+    return ok;
+}
+
+static bool ms6_calibrating(void) {
+    pthread_mutex_lock(&s_mu);
+    bool r = s_open && calibrating_locked();
+    pthread_mutex_unlock(&s_mu);
+    return r;
 }
 
 static const char *ms6_proto_name(void) { return "ms32006"; }
@@ -1204,6 +1442,9 @@ const Actuator act_ms32006 = {
     .position = ms6_position,
     .preset = ms6_preset,
     .has_presets = ms6_has_presets,
+    .can_calibrate = ms6_can_calibrate,
+    .calibrate = ms6_calibrate,
+    .calibrating = ms6_calibrating,
     .has = ms6_has,
     .admits = ms6_admits,
     .wake_blob = ms6_wake_noop,

@@ -19,6 +19,7 @@ static unsigned char status_base;
 static char device[64];
 static int address;
 static int fail_in;
+static int late_pct;
 
 static struct {
     bool running;
@@ -111,7 +112,8 @@ static void start_run(int a) {
     ax[a].count = count;
     ax[a].step_us = (long long)period * 128 * 1000000 / MS6_CLOCK_HZ;
     ax[a].start_us = now_us;
-    ax[a].end_us = now_us + (long long)count * period * 128 * 1000000 / MS6_CLOCK_HZ;
+    ax[a].end_us = now_us + (long long)count * period * 128 * 1000000 / MS6_CLOCK_HZ *
+                                late_pct / 100;
     ax[a].counter = 0;
     regs[MS6_REG_CTRL] |= MS6_GO(a);
     if (regs[MS6_REG_CTRL] & MS6_ICR_BITS) {
@@ -282,6 +284,7 @@ void fake_reset(void) {
     is_open = in_reset = stuck = false;
     status_base = MS6_ST_ALIVE;
     fail_in = -1;
+    late_pct = 100;
     write_n = run_n = pulse_n = 0;
     coil_both = coil_running = go_running = false;
     for (int a = 0; a < MS6_AXES; a++) {
@@ -436,6 +439,12 @@ void fake_stall_above(int axis, int hz) {
 void fake_fail_after(int transfers) {
     pthread_mutex_lock(&mu);
     fail_in = transfers;
+    pthread_mutex_unlock(&mu);
+}
+
+void fake_late(int pct) {
+    pthread_mutex_lock(&mu);
+    late_pct = pct;
     pthread_mutex_unlock(&mu);
 }
 

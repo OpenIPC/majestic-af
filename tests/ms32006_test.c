@@ -28,16 +28,19 @@ extern const Actuator act_ms32006;
 static pthread_mutex_t t_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     int moving, axis;
+    long upper_ms;
+    long long at_ms;   // on the model's clock
 } rep[256];
 static int rep_n;
 static char logbuf[16384];
 
 void ptz_motion_report(int moving, int axis, long upper_ms) {
-    (void)upper_ms;
     pthread_mutex_lock(&t_mu);
     if (rep_n < 256) {
         rep[rep_n].moving = moving;
         rep[rep_n].axis = axis;
+        rep[rep_n].upper_ms = upper_ms;
+        rep[rep_n].at_ms = fake_now_ms();
         rep_n++;
     }
     pthread_mutex_unlock(&t_mu);
@@ -70,6 +73,16 @@ static bool logged(const char *s) {
     bool r = strstr(logbuf, s) != NULL;
     pthread_mutex_unlock(&t_mu);
     return r;
+}
+
+static int logged_times(const char *s) {
+    pthread_mutex_lock(&t_mu);
+    int n = 0;
+    for (const char *p = strstr(logbuf, s); p; p = strstr(p + 1, s)) {
+        n++;
+    }
+    pthread_mutex_unlock(&t_mu);
+    return n;
 }
 
 // ---- the calculation unit -------------------------------------------------
@@ -301,6 +314,28 @@ TEST the_filter_follows_night_mode(void) {
     PASS();
 }
 
+// The bound of a calibration covers the seek into the stop at the calibration
+// rate and the whole travel back at the top rate, ramps included, each segment
+// given all the time the stepping thread waits for it before it gives up.
+TEST the_bound_of_a_calibration(void) {
+    Ms6Config c;
+    ms6_config_defaults(&c);
+    ASSERT_EQ(0, ms6_calibrate_ms(&c, MS6_PAN));   // no travel
+    c.travel[MS6_PAN] = 7360;
+    c.travel[MS6_TILT] = 1240;
+    long in = (long)(ms6_run_us(ms6_calibrate_steps(7360), ms6_calibrate_hz(&c, MS6_PAN)) / 1000);
+    long back = (long)(ms6_run_us(7360, c.speed[MS6_PAN]) / 1000);
+    long pan = ms6_calibrate_ms(&c, MS6_PAN);
+    ASSERT(pan > MS6_STUCK_TIMES * (in + back) + 2 * MS6_STUCK_MS);
+    long tilt = ms6_calibrate_ms(&c, MS6_TILT);
+    ASSERT(tilt > MS6_STUCK_TIMES * (long)(ms6_run_us(ms6_calibrate_steps(1240), 400) / 1000));
+    Ms6Segment s = {150, 600};
+    ASSERT_EQ(2 * MS6_STUCK_MS * 1000LL + MS6_STUCK_TIMES * ms6_run_us(150, 600) +
+                  MS6_SEGMENT_SLACK_MS * 1000LL,
+              ms6_segment_max_us(s));
+    PASS();
+}
+
 SUITE(ms32006_calc_suite) {
     RUN_TEST(period_bytes_are_the_vendor_ones);
     RUN_TEST(arm_and_control_bytes);
@@ -312,6 +347,7 @@ SUITE(ms32006_calc_suite) {
     RUN_TEST(preset_lines);
     RUN_TEST(what_the_status_says);
     RUN_TEST(the_filter_follows_night_mode);
+    RUN_TEST(the_bound_of_a_calibration);
 }
 
 // ---- the backend on the model ---------------------------------------------
@@ -384,8 +420,47 @@ static bool wait_text(const char *path, const char *want) {
     return false;
 }
 
+// The backend's test points (MS6_TEST_HOOKS): what runs once a calibration
+// has written the position file, whether close() has reached its join, and
+// whether the stepping thread waits for work with none given it since (or
+// there is no thread).
+static void (*on_saved)(void);
+static volatile int at_join;
+static volatile int t_waiting = 1;
+void ms6_test_waiting(bool waiting) { t_waiting = waiting; }
+void ms6_test_saved(void) {
+    void (*fn)(void) = on_saved;
+    if (fn) {
+        fn();
+    }
+}
+void ms6_test_joining(void) { at_join = 1; }
+
+// Poll `cond` for up to four seconds of real time, for what another thread
+// does with the model's clock standing still.
+#define WAIT_FOR(cond)                                     \
+    do {                                                   \
+        for (int i_ = 0; i_ < 4000 && !(cond); i_++) {     \
+            usleep(1000);                                  \
+        }                                                  \
+    } while (0)
+
+// The model runs a seek in milliseconds, so a test that must act while the
+// stepping thread is at a given point holds it there in a clock hook
+// (fake_at_ms) until the test sets held_in_hook to 2.
+static volatile int held_in_hook;
+static void hold_here(void) {
+    held_in_hook = 1;
+    while (held_in_hook == 1) {
+        usleep(200);
+    }
+}
+
 static void setup(const char *board, const char *saved) {
     ACT.close();
+    on_saved = NULL;
+    at_join = 0;
+    t_waiting = 1;
     fake_reset();
     ms32006_set_io(&fake_io);
     pthread_mutex_lock(&t_mu);
@@ -397,15 +472,13 @@ static void setup(const char *board, const char *saved) {
     write_file(MS6_PRESET_PATH, NULL);
 }
 
-// Until the stepping thread waits for work: the model's clock moves on every
-// transfer and every sleep, and stands still only while nothing touches it.
+// Until the stepping thread waits for work with none given it since, which is
+// after everything a move or a calibration does at its end: the position file
+// written, the stop reported, the calibration over. The model's clock
+// standing still does not show it: on a loaded machine the thread can go
+// unscheduled for longer than any stillness a test could wait out.
 static void wait_idle(void) {
-    long long last = -1;
-    int still = 0;
-    for (int i = 0; i < 40000 && still < 100; i++) {
-        long long now = fake_now_us();
-        still = now == last ? still + 1 : 0;
-        last = now;
+    for (int i = 0; i < 40000 && !t_waiting; i++) {
         usleep(500);
     }
 }
@@ -770,8 +843,8 @@ TEST a_go_to_during_a_segment_lands_on_the_preset(void) {
     ASSERT(open_idle());
     ASSERT(ACT.preset(PTZ_PRESET_SET, 2));
     for (int i = 0; i < 2; i++) {
-        ACT.emit(i ? PTZ_UP : PTZ_RIGHT, 0);
         fake_at_ms(fake_now_ms() + 1100, go_to_2);
+        ACT.emit(i ? PTZ_UP : PTZ_RIGHT, 0);
         wait_idle();
         ASSERT_EQ(3680, fake_head(MS6_PAN));
         ASSERT_EQ(620, fake_head(MS6_TILT));
@@ -860,8 +933,8 @@ TEST a_stop_during_a_recalibration_lets_it_finish(void) {
     fake_place(3680, 620);
     fake_stops(7360, 1240);
     ASSERT(open_idle());
-    ASSERT(ACT.move_steps(PTZ_RIGHT, 2100, 0));
     fake_at_ms(fake_now_ms() + 12000, do_stop);   // mid-seek
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 2100, 0));
     wait_idle();
     ASSERT(logged("calibrating pan"));
     ASSERT(logged("calibrated, at"));
@@ -883,10 +956,15 @@ TEST day_and_night_during_a_calibration_are_kept(void) {
     setup(TRAVEL "calibrate=1\n", NULL);
     fake_place(5000, 900);
     fake_stops(7360, 1240);
+    held_in_hook = 0;
+    fake_at_ms(1000, hold_here);   // inside the start-up seek, or it may be over first
     ASSERT(ACT.open());
+    WAIT_FOR(held_in_hook == 1);
+    ASSERT_EQ(1, held_in_hook);
     ASSERT(ACT.admits(PTZ_NIGHT));
     ASSERT_FALSE(ACT.admits(PTZ_LEFT));
     ASSERT(ACT.emit(PTZ_NIGHT, 0));
+    held_in_hook = 2;
     wait_idle();
     ASSERT_EQ(1, fake_pulses());
     ASSERT_EQ(MS6_ICR_NIGHT, fake_pulse_at(0).bit);
@@ -897,8 +975,8 @@ TEST day_and_night_during_a_calibration_are_kept(void) {
     fake_place(3680, 620);
     fake_stops(7360, 1240);
     ASSERT(open_idle());
-    ASSERT(ACT.move_steps(PTZ_RIGHT, 2100, 0));
     fake_at_ms(fake_now_ms() + 12000, do_night);   // mid-seek
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 2100, 0));
     wait_idle();
     ASSERT(logged("calibrated, at"));
     ASSERT_EQ(1, fake_pulses());
@@ -1118,6 +1196,498 @@ TEST what_the_head_carries(void) {
     PASS();
 }
 
+// ---- calibration an operator asks for ----------------------------------------
+
+// The steps each axis ran toward its stop at 0, from run `from` on.
+static void steps_toward_0(int from, int out[MS6_AXES]) {
+    out[MS6_PAN] = out[MS6_TILT] = 0;
+    for (int i = from; i < fake_runs(); i++) {
+        FakeRun r = fake_run_at(i);
+        if ((r.axis == MS6_PAN) == (r.dir_bit == 1)) {
+            out[r.axis] += r.count;
+        }
+    }
+}
+
+static bool cal_again;   // what a second request answered, mid-seek
+static void ask_again(void) { cal_again = ACT.calibrate(); }
+
+// What the head said of itself and the verbs it was given, mid-seek.
+static struct {
+    bool admits_left, emit_left, steps_right, go_1, set_2, pos, admits_night, night;
+    bool pan_known, tilt_known, calibrating, clear_1;
+} mid;
+static void look_mid_seek(void) {
+    double p, t;
+    mid.admits_left = ACT.admits(PTZ_LEFT);
+    mid.emit_left = ACT.emit(PTZ_LEFT, 0);
+    mid.steps_right = ACT.move_steps(PTZ_RIGHT, 100, 0);
+    mid.go_1 = ACT.preset(PTZ_PRESET_GO, 1);
+    mid.set_2 = ACT.preset(PTZ_PRESET_SET, 2);
+    mid.pos = ACT.position(&p, &t, &mid.pan_known, &mid.tilt_known);
+    mid.admits_night = ACT.admits(PTZ_NIGHT);
+    mid.night = ACT.emit(PTZ_NIGHT, 0);
+    mid.calibrating = ACT.calibrating();
+    mid.clear_1 = ACT.preset(PTZ_PRESET_CLEAR, MS6_HOME_PRESET);
+}
+
+static void setup_head_at(int pan, int tilt) {
+    char saved[32];
+    snprintf(saved, sizeof saved, "%d %d\n", pan, tilt);
+    setup(TRAVEL, saved);
+    fake_place(pan, tilt);
+    fake_stops(7360, 1240);
+}
+
+// Asked for, both axes seek their stop once and the head ends in the middle
+// of the travel while preset 1 is not stored, and at preset 1 once it is. The
+// board's calibrate key is off: an operator asking is what starts it.
+TEST an_operator_calibration_ends_at_home(void) {
+    setup_head_at(5000, 900);
+    ASSERT(open_idle());
+    ASSERT(ACT.can_calibrate());
+    ASSERT_FALSE(ACT.calibrating());
+    int from = fake_runs();
+    ASSERT(ACT.calibrate());   // while it runs: other_verbs_wait_for_a_calibration
+    wait_idle();
+    ASSERT_FALSE(ACT.calibrating());
+    ASSERT(logged("calibrating pan tilt"));
+    int toward0[MS6_AXES];
+    steps_toward_0(from, toward0);
+    ASSERT_EQ(ms6_calibrate_steps(7360), toward0[MS6_PAN]);
+    ASSERT_EQ(ms6_calibrate_steps(1240), toward0[MS6_TILT]);
+    ASSERT_EQ(3680, fake_head(MS6_PAN));
+    ASSERT_EQ(620, fake_head(MS6_TILT));
+    ASSERT(wait_pos(3680, 620));
+
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 1000, 0));
+    ASSERT(ACT.move_steps(PTZ_DOWN, 200, 0));
+    wait_idle();
+    ASSERT(ACT.preset(PTZ_PRESET_SET, MS6_HOME_PRESET));
+    ASSERT(ACT.move_steps(PTZ_LEFT, 3000, 0));
+    wait_idle();
+    ASSERT(ACT.calibrate());
+    wait_idle();
+    ASSERT_EQ(4680, fake_head(MS6_PAN));
+    ASSERT_EQ(420, fake_head(MS6_TILT));
+    double p, t;
+    bool pk, tk;
+    ASSERT(ACT.position(&p, &t, &pk, &tk));
+    ASSERT(pk && tk);
+    PASS();
+}
+
+// A second request while one runs answers that it runs, and starts nothing.
+TEST a_second_request_starts_no_second_seek(void) {
+    setup_head_at(3680, 620);
+    ASSERT(open_idle());
+    int from = fake_runs();
+    cal_again = false;
+    held_in_hook = 0;
+    long long t0 = fake_now_ms();
+    fake_at_ms(t0 + 100, hold_here);     // the seek has begun
+    fake_at_ms(t0 + 4000, ask_again);    // and further into it
+    ASSERT(ACT.calibrate());
+    // Held, or the model could finish the whole seek before the next line.
+    WAIT_FOR(held_in_hook == 1);
+    ASSERT_EQ(1, held_in_hook);
+    ASSERT(ACT.calibrate());
+    held_in_hook = 2;
+    wait_idle();
+    ASSERT(cal_again);
+    ASSERT_EQ(1, logged_times("calibrating pan tilt"));
+    int toward0[MS6_AXES];
+    steps_toward_0(from, toward0);
+    ASSERT_EQ(ms6_calibrate_steps(7360), toward0[MS6_PAN]);
+    ASSERT_EQ(ms6_calibrate_steps(1240), toward0[MS6_TILT]);
+    PASS();
+}
+
+// The WebUI sends a stop on every button release: one during an operator's
+// calibration lets it finish.
+TEST a_stop_does_not_end_an_operator_calibration(void) {
+    setup_head_at(5000, 900);
+    ASSERT(open_idle());
+    fake_at_ms(fake_now_ms() + 4000, do_stop);   // mid-seek
+    ASSERT(ACT.calibrate());
+    ASSERT(ACT.emit(PTZ_STOP, 0));   // and as soon as it is asked for
+    wait_idle();
+    ASSERT(logged("calibrated, at"));
+    ASSERT_FALSE(logged("did not finish"));
+    ASSERT_EQ(3680, fake_head(MS6_PAN));
+    ASSERT_EQ(620, fake_head(MS6_TILT));
+    PASS();
+}
+
+// While it runs, pan/tilt verbs, counted moves and presets (clearing one
+// included: the seek ends at preset 1) are refused and the position is
+// withheld; night mode's switch is kept and pulsed after.
+TEST other_verbs_wait_for_a_calibration(void) {
+    setup_head_at(3680, 620);
+    ASSERT(open_idle());
+    ASSERT(ACT.preset(PTZ_PRESET_SET, MS6_HOME_PRESET));
+    wait_idle();
+    // Refused from the request on, before the thread has taken it: the
+    // thread is held inside a segment of a move while the request arrives.
+    held_in_hook = 0;
+    fake_at_ms(fake_now_ms() + 100, hold_here);
+    ASSERT(ACT.emit(PTZ_RIGHT, 0));
+    WAIT_FOR(held_in_hook == 1);
+    ASSERT_EQ(1, held_in_hook);
+    ASSERT(ACT.calibrate());
+    ASSERT_FALSE(ACT.admits(PTZ_LEFT));
+    ASSERT_FALSE(ACT.preset(PTZ_PRESET_CLEAR, MS6_HOME_PRESET));
+    double p, t;
+    bool pk = true, tk = true;
+    ASSERT_FALSE(ACT.position(&p, &t, &pk, &tk));
+    memset(&mid, 0, sizeof mid);
+    fake_at_ms(fake_now_ms() + 4000, look_mid_seek);
+    held_in_hook = 2;
+    wait_idle();
+    ASSERT_FALSE(mid.admits_left);
+    ASSERT_FALSE(mid.emit_left);
+    ASSERT_FALSE(mid.steps_right);
+    ASSERT_FALSE(mid.go_1);
+    ASSERT_FALSE(mid.set_2);
+    ASSERT_FALSE(mid.clear_1);
+    ASSERT(wait_text(MS6_PRESET_PATH, "1 3680 620\n"));   // preset 1 is still there
+    ASSERT_FALSE(mid.pos);
+    ASSERT_FALSE(mid.pan_known || mid.tilt_known);
+    ASSERT(mid.calibrating);
+    ASSERT(mid.admits_night);
+    ASSERT(mid.night);
+    ASSERT_EQ(1, fake_pulses());
+    ASSERT(fake_pulse_at(0).on_us >= fake_run_at(fake_runs() - 1).end_us);
+    ASSERT_FALSE(fake_coil_while_running());
+    ASSERT(ACT.admits(PTZ_LEFT));
+    ASSERT(ACT.position(&p, &t, &pk, &tk));
+    ASSERT(pk && tk);
+    PASS();
+}
+
+// A start-up seek that a stop ended leaves both axes lost and refusing moves.
+// Asked for, a calibration finds them again without a restart.
+TEST a_lost_axis_comes_back(void) {
+    setup(TRAVEL "calibrate=1\n", NULL);
+    fake_place(5000, 900);
+    fake_stops(7360, 1240);
+    fake_at_ms(3000, do_stop);
+    ASSERT(open_idle());
+    ASSERT(logged("did not finish"));
+    ASSERT_FALSE(ACT.admits(PTZ_LEFT));
+    ASSERT_FALSE(ACT.admits(PTZ_UP));
+    ASSERT(ACT.calibrate());
+    wait_idle();
+    ASSERT_EQ(3680, fake_head(MS6_PAN));
+    ASSERT_EQ(620, fake_head(MS6_TILT));
+    ASSERT(ACT.admits(PTZ_LEFT));
+    ASSERT(ACT.move_steps(PTZ_LEFT, 100, 0));
+    wait_idle();
+    ASSERT_EQ(3580, fake_head(MS6_PAN));
+    PASS();
+}
+
+// Asked for during the start-up seek: that seek is the one asked for, so it
+// is not started again, and a stop no longer ends it.
+TEST a_request_during_the_start_up_seek_holds_it(void) {
+    setup(TRAVEL "calibrate=1\n", NULL);
+    fake_place(5000, 900);
+    fake_stops(7360, 1240);
+    held_in_hook = 0;
+    fake_at_ms(1000, hold_here);   // inside the start-up seek
+    fake_at_ms(5000, do_stop);
+    ASSERT(ACT.open());
+    WAIT_FOR(held_in_hook == 1);
+    ASSERT_EQ(1, held_in_hook);
+    ASSERT(ACT.calibrate());
+    held_in_hook = 2;
+    wait_idle();
+    ASSERT(logged("calibrated, at"));
+    ASSERT_FALSE(logged("did not finish"));
+    int toward0[MS6_AXES];
+    steps_toward_0(0, toward0);
+    ASSERT_EQ(ms6_calibrate_steps(7360), toward0[MS6_PAN]);
+    ASSERT_EQ(ms6_calibrate_steps(1240), toward0[MS6_TILT]);
+    PASS();
+}
+
+// The seek is one move to the core, on both axes (-1), from its first step to
+// the end of the way back, with a bound it ends within. A move it replaces is
+// reported still first.
+TEST the_seek_is_one_move_with_a_bound(void) {
+    setup_head_at(3680, 620);
+    ASSERT(open_idle());
+    int from = fake_runs();
+    ASSERT(ACT.calibrate());
+    wait_idle();
+    ASSERT_EQ(2, reports());
+    ASSERT_EQ(1, rep[0].moving);
+    ASSERT_EQ(-1, rep[0].axis);
+    ASSERT_EQ(0, rep[1].moving);
+    long took = (long)((fake_run_at(fake_runs() - 1).end_us - fake_run_at(from).start_us) / 1000);
+    ASSERT(rep[0].upper_ms >= took);
+    Ms6Config c;
+    ms6_config_defaults(&c);
+    c.travel[MS6_PAN] = 7360;
+    c.travel[MS6_TILT] = 1240;
+    ASSERT(rep[0].upper_ms <= ms6_calibrate_ms(&c, MS6_PAN) + ms6_calibrate_ms(&c, MS6_TILT));
+
+    pthread_mutex_lock(&t_mu);
+    rep_n = 0;
+    pthread_mutex_unlock(&t_mu);
+    cal_again = false;
+    fake_at_ms(fake_now_ms() + 1000, ask_again);
+    ASSERT(ACT.emit(PTZ_RIGHT, 0));
+    wait_idle();
+    ASSERT(cal_again);
+    ASSERT_EQ(4, reports());
+    ASSERT(rep[0].moving == 1 && rep[0].axis == MS6_PAN && rep[0].upper_ms == -1);
+    ASSERT(rep[1].moving == 0);
+    ASSERT(rep[2].moving == 1 && rep[2].axis == -1 && rep[2].upper_ms > 0);
+    ASSERT(rep[3].moving == 0);
+    ASSERT_EQ(3680, fake_head(MS6_PAN));
+    PASS();
+}
+
+// The model runs a seek in milliseconds, so the close is made to land inside
+// it: the stepping thread is held in a hook until close() has begun.
+static void *close_thread(void *arg) {
+    (void)arg;
+    ACT.close();
+    return NULL;
+}
+
+// Closing mid-seek (a restart of majestic, a reload of the plugin) ends it
+// after the segment on the chip: the head is still, the stop reported, and
+// no position is left behind for the next open to trust.
+TEST a_close_mid_seek_ends_cleanly(void) {
+    setup_head_at(5000, 900);
+    ASSERT(open_idle());
+    held_in_hook = 0;
+    fake_at_ms(fake_now_ms() + 4000, hold_here);
+    ASSERT(ACT.calibrate());
+    for (int i = 0; i < 10000 && held_in_hook != 1; i++) {
+        usleep(200);
+    }
+    ASSERT_EQ(1, held_in_hook);
+    pthread_t closer;
+    pthread_create(&closer, NULL, close_thread, NULL);
+    WAIT_FOR(at_join);   // close() has stopped the thread's run and waits to join it
+    ASSERT(at_join);
+    held_in_hook = 2;
+    pthread_join(closer, NULL);
+    ASSERT(fake_head(MS6_PAN) > 0 && fake_head(MS6_PAN) < 5000);   // mid-seek
+    ASSERT_FALSE(fake_is_open());
+    ASSERT_EQ(0, fake_reg(MS6_REG_CTRL) & (MS6_GO(MS6_PAN) | MS6_GO(MS6_TILT) | MS6_ICR_BITS));
+    ASSERT(reports() >= 2);
+    ASSERT_EQ(0, rep[reports() - 1].moving);
+    int pan, tilt;
+    ASSERT_FALSE(read_pos(&pan, &tilt));
+    ASSERT(open_idle());
+    double p, t;
+    bool pk, tk;
+    ASSERT_FALSE(ACT.position(&p, &t, &pk, &tk));
+    ASSERT(ACT.calibrate());
+    wait_idle();
+    ASSERT(ACT.position(&p, &t, &pk, &tk));
+    ASSERT(pk && tk);
+    PASS();
+}
+
+// With no travel there is no stop to seek and nothing to vouch for after.
+TEST no_calibration_without_a_travel(void) {
+    setup(NULL, NULL);
+    ASSERT(open_idle());
+    ASSERT_FALSE(ACT.can_calibrate());
+    ASSERT_FALSE(ACT.calibrate());
+    ASSERT_FALSE(ACT.calibrating());
+    wait_idle();
+    ASSERT_EQ(0, fake_runs());
+    PASS();
+}
+
+// A chip that does not run refuses, and is asked again in the background.
+TEST a_chip_that_does_not_run_refuses_a_calibration(void) {
+    setup_head_at(3680, 620);
+    ASSERT(open_idle());
+    fake_clock(false);
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 500, 0));
+    wait_idle();
+    ASSERT(logged("no 15 MHz reference clock"));
+    ASSERT(ACT.can_calibrate());
+    ASSERT_FALSE(ACT.calibrate());
+    ASSERT_FALSE(ACT.calibrating());
+    wait_idle();
+    ASSERT_EQ(0, fake_runs());
+    ACT.close();
+    ASSERT(ACT.can_calibrate());   // still offered: the board says it can
+    ASSERT_FALSE(ACT.calibrate());
+    PASS();
+}
+
+// The core's view of the calibration seek that ended last: one move on both
+// axes, told still before the bound it was given ran out. Returns the index
+// of its moving report, or -1.
+static int one_seek_inside_its_bound(void) {
+    int n = reports();
+    if (n < 2 || rep[n - 1].moving != 0 || rep[n - 2].moving != 1 || rep[n - 2].axis != -1) {
+        return -1;
+    }
+    for (int i = 0; i < n - 2; i++) {
+        if (rep[i].axis == -1 && rep[i].moving == 1) {
+            return -1;   // the seek was told twice
+        }
+    }
+    if (rep[n - 2].upper_ms <= 0 || rep[n - 1].at_ms > rep[n - 2].at_ms + rep[n - 2].upper_ms) {
+        return -1;
+    }
+    return n - 2;
+}
+
+// Every segment takes three and a half times its count's time, which the
+// stepping thread still waits for: the seek runs to its end, and the core is
+// told it is over before the bound it was given has run out.
+TEST a_slow_seek_stays_inside_its_bound(void) {
+    setup_head_at(5000, 900);
+    ASSERT(open_idle());
+    fake_late(350);
+    ASSERT(ACT.calibrate());
+    wait_idle();
+    ASSERT(logged("calibrated, at"));
+    ASSERT_FALSE(logged("did not finish"));
+    ASSERT_EQ(3680, fake_head(MS6_PAN));
+    ASSERT_EQ(620, fake_head(MS6_TILT));
+    ASSERT_EQ(2, reports());
+    ASSERT(one_seek_inside_its_bound() == 0);
+    PASS();
+}
+
+static int toward0_at_ask[MS6_AXES];
+static void ask_and_count(void) {
+    steps_toward_0(0, toward0_at_ask);
+    cal_again = ACT.calibrate();
+}
+
+// The start-up seek covers only the axis the saved file did not vouch for and
+// a stop would end it. Asked for during it, it covers every axis, ends at
+// home, and a stop no longer ends it; it stays one seek with one bound.
+TEST a_request_during_a_partial_start_up_seek_covers_every_axis(void) {
+    for (int stored = 0; stored < 2; stored++) {
+        setup(TRAVEL "calibrate=1\n", "5000 -1\n");
+        if (stored) {
+            write_file(MS6_PRESET_PATH, "1 4000 500\n");
+        }
+        fake_place(5000, 900);
+        fake_stops(7360, 1240);
+        cal_again = false;
+        fake_at_ms(1500, ask_and_count);   // tilt is seeking its stop
+        fake_at_ms(2500, do_stop);
+        ASSERT(open_idle());
+        ASSERT(cal_again);
+        ASSERT_EQ(0, toward0_at_ask[MS6_PAN]);   // pan was not part of it then
+        ASSERT(toward0_at_ask[MS6_TILT] > 0);
+        ASSERT_FALSE(logged("did not finish"));
+        int toward0[MS6_AXES];
+        steps_toward_0(0, toward0);
+        ASSERT_EQ(ms6_calibrate_steps(7360), toward0[MS6_PAN]);
+        ASSERT_EQ(ms6_calibrate_steps(1240), toward0[MS6_TILT]);
+        ASSERT_EQ(stored ? 4000 : 3680, fake_head(MS6_PAN));
+        ASSERT_EQ(stored ? 500 : 620, fake_head(MS6_TILT));
+        double p, t;
+        bool pk, tk;
+        ASSERT(ACT.position(&p, &t, &pk, &tk));
+        ASSERT(pk && tk);
+        ASSERT(one_seek_inside_its_bound() >= 0);
+        ACT.close();
+    }
+    PASS();
+}
+
+// A recalibration covers the axis that is due and goes back to where the head
+// stood. Asked for during it, it covers every axis and ends at home instead.
+TEST a_request_during_a_recalibration_covers_every_axis(void) {
+    for (int stored = 0; stored < 2; stored++) {
+        setup(TRAVEL "calibrate_after_steps=2000\ncalibrate_after_idle_ms=5000\n",
+              "3680 620\n");
+        if (stored) {
+            write_file(MS6_PRESET_PATH, "1 4000 500\n");
+        }
+        fake_place(3680, 620);
+        fake_stops(7360, 1240);
+        ASSERT(open_idle());
+        cal_again = false;
+        int from = fake_runs();
+        // Into the recalibration's way back, once pan has met its stop.
+        fake_at_ms(fake_now_ms() + 26000, ask_and_count);
+        fake_at_ms(fake_now_ms() + 27000, do_stop);
+        ASSERT(ACT.move_steps(PTZ_RIGHT, 2100, 0));
+        wait_idle();
+        ASSERT(cal_again);
+        ASSERT(logged("pan has turned 2100 steps"));
+        ASSERT(logged("now covers every axis"));
+        ASSERT_FALSE(logged("did not finish"));
+        ASSERT_EQ(ms6_calibrate_steps(7360), toward0_at_ask[MS6_PAN]);   // pan had met its stop
+        ASSERT_EQ(0, toward0_at_ask[MS6_TILT]);
+        int toward0[MS6_AXES];
+        steps_toward_0(from, toward0);
+        // Pan is not sought again: after its stop it only comes back from
+        // where the recalibration was taking it.
+        ASSERT(toward0[MS6_PAN] - ms6_calibrate_steps(7360) <= 5780 - 3680);
+        ASSERT_EQ(ms6_calibrate_steps(1240), toward0[MS6_TILT]);
+        ASSERT_EQ(stored ? 4000 : 3680, fake_head(MS6_PAN));
+        ASSERT_EQ(stored ? 500 : 620, fake_head(MS6_TILT));
+        ASSERT(one_seek_inside_its_bound() >= 0);
+        ACT.close();
+    }
+    PASS();
+}
+
+// A request that lands after the last step, while the position file is
+// written (on the camera's flash that takes a while), is answered and starts
+// nothing: the calibration running has done all it was going to. That holds
+// for the operator's own and for a recalibration, which keeps its way back.
+static bool saved_answer, saved_still_calibrating;
+static void ask_while_saving(void) {
+    on_saved = NULL;
+    saved_still_calibrating = ACT.calibrating();
+    saved_answer = ACT.calibrate();
+}
+
+TEST a_request_while_the_position_is_written_starts_nothing(void) {
+    for (int recal = 0; recal < 2; recal++) {
+        if (recal) {
+            setup(TRAVEL "calibrate_after_steps=2000\ncalibrate_after_idle_ms=5000\n",
+                  "3680 620\n");
+            fake_place(3680, 620);
+            fake_stops(7360, 1240);
+        } else {
+            setup_head_at(5000, 900);
+        }
+        ASSERT(open_idle());
+        saved_answer = saved_still_calibrating = false;
+        on_saved = ask_while_saving;
+        if (recal) {
+            ASSERT(ACT.move_steps(PTZ_RIGHT, 2100, 0));
+        } else {
+            ASSERT(ACT.calibrate());
+        }
+        wait_idle();
+        ASSERT(saved_still_calibrating);
+        ASSERT(saved_answer);
+        int runs = fake_runs();
+        wait_idle();
+        ASSERT_EQ(runs, fake_runs());
+        ASSERT_EQ(1, logged_times(recal ? "calibrating pan\n" : "calibrating pan tilt"));
+        ASSERT_EQ(1, logged_times("calibrated, at"));
+        ASSERT_FALSE(logged("now covers every axis"));
+        ASSERT_EQ(recal ? 5780 : 3680, fake_head(MS6_PAN));
+        ASSERT_EQ(620, fake_head(MS6_TILT));
+        ASSERT(ACT.admits(PTZ_LEFT));
+        ACT.close();
+    }
+    PASS();
+}
+
 static void backend_teardown(void *arg) {
     (void)arg;
     ACT.close();
@@ -1155,4 +1725,18 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(a_bus_failure_withdraws_the_position);
     RUN_TEST(close_while_moving);
     RUN_TEST(what_the_head_carries);
+    RUN_TEST(an_operator_calibration_ends_at_home);
+    RUN_TEST(a_second_request_starts_no_second_seek);
+    RUN_TEST(a_stop_does_not_end_an_operator_calibration);
+    RUN_TEST(other_verbs_wait_for_a_calibration);
+    RUN_TEST(a_lost_axis_comes_back);
+    RUN_TEST(a_request_during_the_start_up_seek_holds_it);
+    RUN_TEST(the_seek_is_one_move_with_a_bound);
+    RUN_TEST(a_close_mid_seek_ends_cleanly);
+    RUN_TEST(no_calibration_without_a_travel);
+    RUN_TEST(a_chip_that_does_not_run_refuses_a_calibration);
+    RUN_TEST(a_slow_seek_stays_inside_its_bound);
+    RUN_TEST(a_request_during_a_partial_start_up_seek_covers_every_axis);
+    RUN_TEST(a_request_during_a_recalibration_covers_every_axis);
+    RUN_TEST(a_request_while_the_position_is_written_starts_nothing);
 }

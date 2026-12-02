@@ -223,6 +223,25 @@ int ms6_clamp(int pos, int dir, int want, int travel);
 // the head reaches the stop wherever it was left.
 int ms6_calibrate_steps(int travel);
 
+// How long a segment may run before the chip is taken for stuck: this many
+// times the time its count takes, and MS6_STUCK_MS more. A segment also waits
+// up to MS6_STUCK_MS for the indexer to read idle before it is started.
+#define MS6_STUCK_TIMES 4
+#define MS6_STUCK_MS 1000
+// What one segment may take beyond those: the transfers that start it, and
+// the last look at the chip once a wait is over.
+#define MS6_SEGMENT_SLACK_MS 50
+
+// The longest one segment can take before the stepping thread either sees it
+// done or gives up on the chip, in microseconds.
+long long ms6_segment_max_us(Ms6Segment s);
+
+// The longest a calibration of `axis` can take, in ms: the seek into its stop
+// at the calibration rate and the whole travel back at the axis's top rate,
+// segment by segment as ms6_plan() gives them, each as long as
+// ms6_segment_max_us() allows. 0 on an axis with no travel.
+long ms6_calibrate_ms(const Ms6Config *c, int axis);
+
 // Position `pos` (0..travel: 0 the left stop for pan and the bottom stop for
 // tilt) as -1..1 across the travel of `axis`, right and up positive.
 double ms6_norm_pos(const Ms6Config *c, int axis, int pos);
