@@ -702,6 +702,38 @@ TEST a_stop_during_the_bounce_ends_it(void) {
     PASS();
 }
 
+static void stop_and_fail(void) {
+    ACT.emit(PTZ_STOP, 0);
+    fake_strobe_fails(true);
+}
+
+// A failed burst ends the bounce: nothing else would, and the core hears the zoom
+// stop while the bus is still failing. A bus that recovers is not bounced later.
+TEST a_failed_burst_ends_the_bounce(void) {
+    ASSERT(open_with_slack(40));
+    zoom_for(PTZ_TELE, 20);
+    pthread_mutex_lock(&t_mu);
+    t_zoom_starts = t_zoom_stops = 0;
+    pthread_mutex_unlock(&t_mu);
+    fake_at_burst(6, stop_and_fail);
+    ASSERT(ACT.emit(PTZ_WIDE, 0));
+    int stops = 0;
+    for (int i = 0; i < 200 && !stops; i++) {
+        msleep(5);
+        pthread_mutex_lock(&t_mu);
+        stops = t_zoom_stops;
+        pthread_mutex_unlock(&t_mu);
+    }
+    ASSERT_EQ(1, stops);
+    int from = fake_bursts();
+    fake_strobe_fails(false);
+    wait_idle();
+    ASSERT_EQ(0, zoom_bursts_since(from));
+    ASSERT_EQ(210, zoom_count());
+    ASSERT_EQ(210 * 16, fake_pos(0));   // the slack is left in
+    PASS();
+}
+
 // A zoom-out held to the wide end has no room to go on: no bounce. One stopped a
 // few steps short of it goes on as far as there is room, and comes back as far.
 TEST no_bounce_at_the_wide_end(void) {
@@ -786,6 +818,7 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(board_needs_its_bus);
     RUN_TEST(zoom_out_overshoot_takes_up_the_slack);
     RUN_TEST(a_stop_during_the_bounce_ends_it);
+    RUN_TEST(a_failed_burst_ends_the_bounce);
     RUN_TEST(no_bounce_at_the_wide_end);
     RUN_TEST(board_overrides_are_said);
     RUN_TEST(the_longest_line);

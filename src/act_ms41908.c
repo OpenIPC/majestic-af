@@ -1169,6 +1169,13 @@ static void *step_thread(void *arg) {
                 report = true;
             }
             if (s_home_phase == 0) s_moved_manual = true;
+        } else if (is_zoom && s_bounce) {
+            // Nobody holds a bounce, so no stop or deadline comes to end it, and an af3
+            // pass waits for it. On a bus or strobe that keeps failing it would retry
+            // for ever.
+            s_bounce = 0;
+            s_zoom_dir = 0;
+            s_zoom_last_wide = false;
         }
         pthread_mutex_unlock(&s_mu);
         if (report) {
