@@ -234,9 +234,9 @@ focus move by hand or by an autofocus pass sets how far off the curve focus sits
 later zooms keep that distance. After homing with no saved focus, focus goes onto the
 curve.
 
-This example carries the figures of a stock lens configuration for an NT98566 camera
-with an AN41908 on SPI 1, VD_FZ on GPIO 227 and no done signal. Which zoom end is
-home, which focus end is near, and the table are still to be measured on the camera.
+This example is an NT98566 camera with an AN41908 on SPI 1, VD_FZ on GPIO 227 and no
+done signal. The travels, the magnification and the table were measured on its lens,
+the table for a subject 3 m away.
 
 ```
 spidev=/dev/spidev1.0
@@ -248,14 +248,14 @@ zoom_units=16
 focus_units=20
 zoom_reverse=1
 zoom_travel=1044
-focus_travel=1550
+focus_travel=1290
 zoom_home=wide
-zoom_mag=2.9
+zoom_mag=1.88
 home=1
 stop_clear=8
 wait_stream=0
 autofocus=0
-#track=0:300,522:500,1044:900
+track=8:872,158:659,308:450,443:313,593:208,750:133,900:92,1044:67
 ```
 
 Focus-value support on other SoCs (Ingenic T31 has the metric) widens where the
