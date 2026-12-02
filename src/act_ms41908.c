@@ -1019,7 +1019,7 @@ static void *step_thread(void *arg) {
             if (!s_home_phase) {
                 // Tracking keeps a focus that homing took back to; with none to take
                 // it back to, it puts focus on the curve.
-                if (s_focus_target > 0) {
+                if (s_focus_target >= 0) {
                     track_note_locked();
                 } else {
                     s_track_offset = 0;

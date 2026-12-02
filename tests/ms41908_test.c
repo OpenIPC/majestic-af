@@ -296,6 +296,7 @@ static void setup(void *arg) {
 static void teardown(void *arg) {
     (void)arg;
     ACT.close();
+    ACT.seed_focus(1000000, 0);   // a saved focus no lens has: the next open has none
     ms41908_set_io(NULL);
     write_board(NULL);
 }
@@ -569,6 +570,20 @@ TEST held_focus_at_its_stop_is_not_tracked(void) {
     PASS();
 }
 
+// A focus saved on the home stop is a saved focus like any other: homing ends
+// there, and tracking keeps it.
+TEST saved_focus_at_zero_is_kept(void) {
+    open_board();
+    fake_place(1, 0);   // where the last run left it
+    ACT.seed_focus(0, 0);
+    ASSERT(ACT.open());
+    wait_idle();
+    ASSERT(logged("homed, zoom at 0 of 1044, focus at 0 of 1550"));
+    ASSERT_EQ(0, ACT.focus_pos());
+    ASSERT_EQ(0, fake_pos(1));
+    PASS();
+}
+
 TEST board_needs_its_bus(void) {
     open_board();
     fake_device_present(false);
@@ -591,5 +606,6 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(rewired_lens_homes_again);
     RUN_TEST(focus_homed_by_a_pass_stays_put);
     RUN_TEST(held_focus_at_its_stop_is_not_tracked);
+    RUN_TEST(saved_focus_at_zero_is_kept);
     RUN_TEST(board_needs_its_bus);
 }
