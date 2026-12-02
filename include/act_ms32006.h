@@ -9,6 +9,7 @@
 #ifndef MAJESTIC_AF_ACT_MS32006_H
 #define MAJESTIC_AF_ACT_MS32006_H
 
+#include <limits.h>
 #include <stdbool.h>
 
 #include "proto.h"
@@ -119,8 +120,8 @@ typedef struct Ms6Config {
     int calibrate_after_idle_ms;
     // Take the position the last run saved in pos_file, when it has one.
     bool restore;
-    char pos_file[96];
-    char preset_file[96];
+    char pos_file[PATH_MAX];
+    char preset_file[PATH_MAX];
 } Ms6Config;
 
 void ms6_config_defaults(Ms6Config *c);

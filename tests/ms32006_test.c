@@ -718,6 +718,7 @@ TEST presets_set_go_and_clear(void) {
     ASSERT(ACT.has_presets());
     ASSERT_FALSE(ACT.preset(PTZ_PRESET_GO, 3));   // not set yet
     ASSERT(ACT.preset(PTZ_PRESET_SET, 1));
+    wait_idle();   // the stepping thread writes the file
     char text[256];
     ASSERT(read_text(MS6_PRESET_PATH, text, sizeof text));
     ASSERT_STR_EQ("1 3680 620\n", text);
@@ -736,6 +737,7 @@ TEST presets_set_go_and_clear(void) {
     ASSERT_EQ(5180, fake_head(MS6_PAN));
     ASSERT_EQ(220, fake_head(MS6_TILT));
     ASSERT(ACT.preset(PTZ_PRESET_CLEAR, 7));
+    wait_idle();
     ASSERT(read_text(MS6_PRESET_PATH, text, sizeof text));
     ASSERT_STR_EQ("1 3680 620\n", text);
     ASSERT_FALSE(ACT.preset(PTZ_PRESET_GO, 7));
@@ -834,6 +836,79 @@ TEST calibrating_again_after_enough_travel(void) {
     bool pk, tk;
     ASSERT(ACT.position(&p, &t, &pk, &tk));
     ASSERT(pk && tk);
+    PASS();
+}
+
+// A stop that arrives while the head recalibrates by itself (the WebUI sends
+// one on every button release) lets the seek finish: the axis comes back
+// known and takes moves again.
+TEST a_stop_during_a_recalibration_lets_it_finish(void) {
+    setup(TRAVEL "calibrate_after_steps=2000\ncalibrate_after_idle_ms=5000\n", "3680 620\n");
+    fake_place(3680, 620);
+    fake_stops(7360, 1240);
+    ASSERT(open_idle());
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 2100, 0));
+    fake_at_ms(fake_now_ms() + 12000, do_stop);   // mid-seek
+    wait_idle();
+    ASSERT(logged("calibrating pan"));
+    ASSERT(logged("calibrated, at"));
+    ASSERT_FALSE(logged("did not finish"));
+    ASSERT_EQ(5780, fake_head(MS6_PAN));
+    double p, t;
+    bool pk, tk;
+    ASSERT(ACT.position(&p, &t, &pk, &tk));
+    ASSERT(pk);
+    ASSERT(ACT.move_steps(PTZ_LEFT, 100, 0));
+    wait_idle();
+    ASSERT_EQ(5680, fake_head(MS6_PAN));
+    PASS();
+}
+
+// Night mode switches once; a switch that lands during the start-up
+// calibration or a recalibration is kept and pulsed once the seek is over.
+TEST day_and_night_during_a_calibration_are_kept(void) {
+    setup(TRAVEL "calibrate=1\n", NULL);
+    fake_place(5000, 900);
+    fake_stops(7360, 1240);
+    ASSERT(ACT.open());
+    ASSERT(ACT.admits(PTZ_NIGHT));
+    ASSERT_FALSE(ACT.admits(PTZ_LEFT));
+    ASSERT(ACT.emit(PTZ_NIGHT, 0));
+    wait_idle();
+    ASSERT_EQ(1, fake_pulses());
+    ASSERT_EQ(MS6_ICR_NIGHT, fake_pulse_at(0).bit);
+    ASSERT(fake_pulse_at(0).on_us >= fake_run_at(fake_runs() - 1).end_us);
+    ASSERT_FALSE(fake_coil_while_running());
+
+    setup(TRAVEL "calibrate_after_steps=2000\ncalibrate_after_idle_ms=5000\n", "3680 620\n");
+    fake_place(3680, 620);
+    fake_stops(7360, 1240);
+    ASSERT(open_idle());
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 2100, 0));
+    fake_at_ms(fake_now_ms() + 12000, do_night);   // mid-seek
+    wait_idle();
+    ASSERT(logged("calibrated, at"));
+    ASSERT_EQ(1, fake_pulses());
+    ASSERT_EQ(MS6_ICR_NIGHT, fake_pulse_at(0).bit);
+    ASSERT_FALSE(fake_coil_while_running());
+    PASS();
+}
+
+// A set that finds no counted position refuses and keeps the preset it had.
+TEST a_failed_set_keeps_the_old_preset(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    ASSERT(ACT.preset(PTZ_PRESET_SET, 4));
+    wait_idle();
+    ACT.close();
+    write_file(MS6_POS_PATH, NULL);   // reopened with no position
+    ASSERT(open_idle());
+    ASSERT_FALSE(ACT.preset(PTZ_PRESET_SET, 4));
+    wait_idle();
+    char text[256];
+    ASSERT(read_text(MS6_PRESET_PATH, text, sizeof text));
+    ASSERT_STR_EQ("4 3680 620\n", text);
     PASS();
 }
 
@@ -1059,6 +1134,9 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(a_go_to_during_a_segment_lands_on_the_preset);
     RUN_TEST(home_is_the_middle_until_preset_1_is_stored);
     RUN_TEST(calibrating_again_after_enough_travel);
+    RUN_TEST(a_stop_during_a_recalibration_lets_it_finish);
+    RUN_TEST(day_and_night_during_a_calibration_are_kept);
+    RUN_TEST(a_failed_set_keeps_the_old_preset);
     RUN_TEST(no_presets_without_a_travel);
     RUN_TEST(day_and_night_pulse_the_coil);
     RUN_TEST(a_pulse_waits_for_the_motor);

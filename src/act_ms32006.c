@@ -162,6 +162,8 @@ static bool s_lost[MS6_AXES];
 static bool s_calibrating = false;
 static bool s_starting = false;
 static bool s_calibrate_cancel = false;
+static bool s_calibrate_auto = false;   // the seek in progress is a recalibration
+static bool s_presets_dirty = false;    // the preset file is behind s_preset
 static bool s_dirty = false;
 static bool s_pos_saved = false;
 static bool s_limit_said[MS6_AXES][2];
@@ -237,15 +239,38 @@ static bool restore_pos(void) {
 }
 
 // An axis with no known position is written as -1, which no travel contains.
+// Written to a file beside it and renamed over it, so a power cut or a kill
+// leaves the old content or the new, never a torn line that still parses (a
+// position cut to "3680 6" would be taken as valid).
+static bool write_atomic(const char *path, const char *text) {
+    char tmp[PATH_MAX];
+    if (snprintf(tmp, sizeof tmp, "%s.new", path) >= (int)sizeof tmp) {
+        log_e("ms32006: %s: path too long", path);
+        return false;
+    }
+    FILE *f = fopen(tmp, "w");
+    if (!f) {
+        log_e("ms32006: cannot write %s: %s", tmp, strerror(errno));
+        return false;
+    }
+    bool ok = fputs(text, f) >= 0 && fflush(f) == 0 && fsync(fileno(f)) == 0;
+    ok = fclose(f) == 0 && ok;
+    if (!ok || rename(tmp, path) != 0) {
+        log_e("ms32006: cannot write %s: %s", path, strerror(errno));
+        unlink(tmp);
+        return false;
+    }
+    return true;
+}
+
 static void save_pos(void) {
     if (!s_known[MS6_PAN] && !s_known[MS6_TILT]) {
         return;
     }
-    FILE *f = fopen(s_cfg.pos_file, "w");
-    if (f) {
-        fprintf(f, "%d %d\n", s_known[MS6_PAN] ? s_pos[MS6_PAN] : -1,
-                s_known[MS6_TILT] ? s_pos[MS6_TILT] : -1);
-        fclose(f);
+    char text[32];
+    snprintf(text, sizeof text, "%d %d\n", s_known[MS6_PAN] ? s_pos[MS6_PAN] : -1,
+             s_known[MS6_TILT] ? s_pos[MS6_TILT] : -1);
+    if (write_atomic(s_cfg.pos_file, text)) {
         s_pos_saved = true;
     }
 }
@@ -281,29 +306,20 @@ static void load_presets(void) {
     fclose(f);
 }
 
-// Written whole to a file beside it and renamed over it, so a power cut
-// leaves the old set or the new one.
-static bool save_presets(void) {
-    char tmp[sizeof s_cfg.preset_file + 4];
-    snprintf(tmp, sizeof tmp, "%s.new", s_cfg.preset_file);
-    FILE *f = fopen(tmp, "w");
-    if (!f) {
-        log_e("ms32006: cannot write %s: %s", tmp, strerror(errno));
-        return false;
-    }
+// The preset file is written by the stepping thread with s_mu released, from
+// a copy taken under it: a flash write and its fsync can take long enough to
+// hold up every ptz command and the motor if done under the lock.
+static void save_presets(const int (*set)[MS6_AXES]) {
+    static char text[MS6_PRESETS * 24 + 1];
+    size_t used = 0;
+    text[0] = 0;
     for (int n = 1; n <= MS6_PRESETS; n++) {
-        if (s_preset[n][MS6_PAN] >= 0 || s_preset[n][MS6_TILT] >= 0) {
-            fprintf(f, "%d %d %d\n", n, s_preset[n][MS6_PAN], s_preset[n][MS6_TILT]);
+        if (set[n][MS6_PAN] >= 0 || set[n][MS6_TILT] >= 0) {
+            used += (size_t)snprintf(text + used, sizeof text - used, "%d %d %d\n", n,
+                                     set[n][MS6_PAN], set[n][MS6_TILT]);
         }
     }
-    bool ok = fflush(f) == 0 && fsync(fileno(f)) == 0;
-    ok = fclose(f) == 0 && ok;
-    if (!ok || rename(tmp, s_cfg.preset_file) != 0) {
-        log_e("ms32006: cannot write %s: %s", s_cfg.preset_file, strerror(errno));
-        unlink(tmp);
-        return false;
-    }
-    return true;
+    write_atomic(s_cfg.preset_file, text);
 }
 
 // ---- the chip ---------------------------------------------------------------
@@ -691,13 +707,26 @@ static void recalibrate_locked(const bool due[MS6_AXES]) {
     }
     forget_saved_pos();
     s_calibrating = true;
+    s_calibrate_auto = true;
     s_calibrate_cancel = false;
     pthread_mutex_unlock(&s_mu);
     calibrate(due, back);
     tell_still();
     pthread_mutex_lock(&s_mu);
     s_calibrating = false;
+    s_calibrate_auto = false;
     s_moved_at = io->now_ms();
+}
+
+// Write the preset file from a copy, with s_mu released. Called and returns
+// with s_mu held, on the stepping thread.
+static void flush_presets_locked(void) {
+    static int copy[MS6_PRESETS + 1][MS6_AXES];
+    memcpy(copy, s_preset, sizeof copy);
+    s_presets_dirty = false;
+    pthread_mutex_unlock(&s_mu);
+    save_presets((const int (*)[MS6_AXES])copy);
+    pthread_mutex_lock(&s_mu);
 }
 
 static void *step_thread(void *arg) {
@@ -756,6 +785,10 @@ static void *step_thread(void *arg) {
                 s_probe_at = io->now_ms();
                 log_e("ms32006: the chip stopped answering during a filter pulse");
             }
+            continue;
+        }
+        if (s_presets_dirty) {
+            flush_presets_locked();
             continue;
         }
         if (s_goto) {
@@ -850,6 +883,9 @@ static void *step_thread(void *arg) {
         save_pos();
         s_dirty = false;
     }
+    if (s_presets_dirty) {
+        flush_presets_locked();
+    }
     pthread_mutex_unlock(&s_mu);
     tell_still();   // shut down mid-move: the head stops with the thread
     return NULL;
@@ -908,6 +944,8 @@ static bool ms6_open(void) {
     s_coil = 0;
     s_goto = 0;
     s_in_segment = false;
+    s_presets_dirty = false;
+    s_calibrate_auto = false;
     s_travelled[MS6_PAN] = s_travelled[MS6_TILT] = 0;
     s_moved_at = io->now_ms();
     s_health = MS6_HEALTHY;
@@ -1001,8 +1039,13 @@ static bool ms6_emit(enum PtzVerb v, int speed) {
         s_goto = 0;
         s_dir[MS6_PAN] = s_dir[MS6_TILT] = 0;
         s_left[MS6_PAN] = s_left[MS6_TILT] = -1;
-        if (s_calibrating) {
-            s_calibrate_cancel = true;   // a stop stops the seek too
+        // A stop ends a calibration the board asked for at start, as it
+        // always has. One the head began by itself after enough travel runs to
+        // its end: the WebUI sends a stop on every button release, even for a
+        // move the head refused because it was calibrating, and an
+        // abandoned seek leaves the axis with no position until a restart.
+        if (s_calibrating && !s_calibrate_auto) {
+            s_calibrate_cancel = true;
         }
     } else if (v == PTZ_DAY || v == PTZ_NIGHT) {
         // The pulse runs between two segments and the move in progress goes
@@ -1010,8 +1053,10 @@ static bool ms6_emit(enum PtzVerb v, int speed) {
         // that motion.c goes on tracking, and an operator's day or night ends
         // the move through motion.c, which stops it at that verb's deadline.
         // The pulse runs to its end: a stop does not cut it short, which
-        // could leave the filter halfway.
-        ok = usable_locked();
+        // could leave the filter halfway. Night mode sends the verb once per
+        // switch, so during start-up or a calibration it is kept and pulsed
+        // when the seek is over.
+        ok = s_open && (s_starting || s_calibrating || usable_locked());
         if (ok) {
             s_coil = v == PTZ_DAY ? MS6_ICR_DAY : MS6_ICR_NIGHT;
         }
@@ -1073,17 +1118,24 @@ static bool ms6_preset(enum PtzPresetOp op, int n) {
     bool ok = false;
     bool any = false;
     int *p = s_preset[n];
-    if (op == PTZ_PRESET_CLEAR) {
+    if (op == PTZ_PRESET_CLEAR && s_open) {
         p[MS6_PAN] = p[MS6_TILT] = -1;
-        ok = save_presets();
+        s_presets_dirty = true;
+        pthread_cond_signal(&s_cv);
+        ok = true;
     } else if (op == PTZ_PRESET_SET && usable_locked()) {
+        int at[MS6_AXES];
         for (int a = 0; a < MS6_AXES; a++) {
             bool here = limited(a) && s_known[a] && !s_in_segment;
-            p[a] = here ? s_pos[a] : -1;
+            at[a] = here ? s_pos[a] : -1;
             any = any || here;
         }
-        ok = any && save_presets();
-        if (ok) {
+        ok = any;
+        if (ok) {   // a set that finds no position leaves the old preset alone
+            p[MS6_PAN] = at[MS6_PAN];
+            p[MS6_TILT] = at[MS6_TILT];
+            s_presets_dirty = true;
+            pthread_cond_signal(&s_cv);
             log_i("ms32006: preset %d is %d/%d", n, p[MS6_PAN], p[MS6_TILT]);
         }
     } else if (op == PTZ_PRESET_GO && usable_locked()) {
@@ -1120,7 +1172,10 @@ static bool ms6_admits(enum PtzVerb v) {
         return true;
     }
     pthread_mutex_lock(&s_mu);
-    bool ok = usable_locked() && !(ms6_verb_axis(v, &axis, &dir) && s_lost[axis]);
+    // Day and night are kept through start-up and calibration (ms6_emit), so
+    // they are admitted then as well.
+    bool held = (v == PTZ_DAY || v == PTZ_NIGHT) && s_open && (s_starting || s_calibrating);
+    bool ok = held || (usable_locked() && !(ms6_verb_axis(v, &axis, &dir) && s_lost[axis]));
     pthread_mutex_unlock(&s_mu);
     return ok;
 }
