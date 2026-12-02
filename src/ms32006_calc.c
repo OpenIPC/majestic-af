@@ -28,6 +28,7 @@ void ms6_config_defaults(Ms6Config *c) {
     c->calibrate = false;
     c->restore = true;
     snprintf(c->pos_file, sizeof c->pos_file, "%s", MS6_POS_PATH);
+    snprintf(c->preset_file, sizeof c->preset_file, "%s", MS6_PRESET_PATH);
 }
 
 static bool parse_int(const char *s, long lo, long hi, long *out) {
@@ -84,6 +85,9 @@ bool ms6_config_line(Ms6Config *c, const char *line) {
     }
     if (klen == 8 && !strncmp(line, "pos_file", klen)) {
         return parse_path(val, c->pos_file, sizeof c->pos_file);
+    }
+    if (klen == 11 && !strncmp(line, "preset_file", klen)) {
+        return parse_path(val, c->preset_file, sizeof c->preset_file);
     }
 
     // Travel up to 100000 steps: the head this was written against turns
@@ -313,4 +317,14 @@ int ms6_parse_pos(const Ms6Config *c, const char *line, int pos[MS6_AXES],
         }
     }
     return n;
+}
+
+bool ms6_parse_preset(const Ms6Config *c, const char *line, int *n, int pos[MS6_AXES],
+                      bool known[MS6_AXES]) {
+    int num, used = 0;
+    if (sscanf(line, "%d%n", &num, &used) != 1 || num < 1 || num > MS6_PRESETS) {
+        return false;
+    }
+    *n = num;
+    return ms6_parse_pos(c, line + used, pos, known) > 0;
 }

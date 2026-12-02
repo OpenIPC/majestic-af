@@ -141,7 +141,8 @@ if(NOT CMAKE_CROSSCOMPILING)
     target_include_directories(ms32006_test PRIVATE include tests)
     target_compile_definitions(ms32006_test PRIVATE FILE_BASENAME="ms32006"
         MS6_CONF_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-ms32006.conf"
-        MS6_POS_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-ms32006.pos")
+        MS6_POS_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-ms32006.pos"
+        MS6_PRESET_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-ms32006.presets")
     target_link_libraries(ms32006_test PRIVATE pthread)
     add_test(NAME ms32006 COMMAND ms32006_test)
 

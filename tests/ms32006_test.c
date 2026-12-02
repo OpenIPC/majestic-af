@@ -236,6 +236,8 @@ TEST the_board_file(void) {
     ASSERT(c.calibrate);
     ASSERT_FALSE(c.restore);
     ASSERT_STR_EQ("/mnt/mtd/ms32006.pos", c.pos_file);
+    ASSERT(ms6_config_line(&c, "preset_file=/mnt/mtd/ms32006.presets"));
+    ASSERT_STR_EQ("/mnt/mtd/ms32006.presets", c.preset_file);
     // Refused, and the config left as it was.
     ASSERT_FALSE(ms6_config_line(&c, "pan_speed=5000"));
     ASSERT_FALSE(ms6_config_line(&c, "tilt_travel=-1"));
@@ -243,6 +245,32 @@ TEST the_board_file(void) {
     ASSERT_FALSE(ms6_config_line(&c, "frobnicate=1"));
     ASSERT_FALSE(ms6_config_line(&c, "calibrate"));
     ASSERT_EQ(3000, c.travel[MS6_TILT]);
+    PASS();
+}
+
+// A preset line is its number and a saved position; an axis outside the
+// travel is not vouched for, and a line with neither axis is no preset.
+TEST preset_lines(void) {
+    Ms6Config c;
+    ms6_config_defaults(&c);
+    c.travel[MS6_PAN] = 7360;
+    c.travel[MS6_TILT] = 1240;
+    int n, pos[MS6_AXES];
+    bool known[MS6_AXES];
+    ASSERT(ms6_parse_preset(&c, "3 1000 200\n", &n, pos, known));
+    ASSERT_EQ(3, n);
+    ASSERT(known[MS6_PAN] && known[MS6_TILT]);
+    ASSERT_EQ(1000, pos[MS6_PAN]);
+    ASSERT_EQ(200, pos[MS6_TILT]);
+    ASSERT(ms6_parse_preset(&c, "255 -1 1240", &n, pos, known));
+    ASSERT_EQ(255, n);
+    ASSERT_FALSE(known[MS6_PAN]);
+    ASSERT(known[MS6_TILT]);
+    ASSERT_FALSE(ms6_parse_preset(&c, "0 1000 200", &n, pos, known));
+    ASSERT_FALSE(ms6_parse_preset(&c, "256 1000 200", &n, pos, known));
+    ASSERT_FALSE(ms6_parse_preset(&c, "4 -1 -1", &n, pos, known));
+    ASSERT_FALSE(ms6_parse_preset(&c, "4 9000 2000", &n, pos, known));
+    ASSERT_FALSE(ms6_parse_preset(&c, "x", &n, pos, known));
     PASS();
 }
 
@@ -273,6 +301,7 @@ SUITE(ms32006_calc_suite) {
     RUN_TEST(the_ramp);
     RUN_TEST(clamp_position_and_calibration_arithmetic);
     RUN_TEST(the_board_file);
+    RUN_TEST(preset_lines);
     RUN_TEST(what_the_status_says);
     RUN_TEST(the_filter_follows_night_mode);
 }
@@ -305,6 +334,17 @@ static bool read_pos(int *pan, int *tilt) {
 
 // A fresh chip and a fresh core, with `board` as the board file (NULL: none)
 // and `saved` as the position the last run left (NULL: none).
+static bool read_text(const char *path, char *buf, size_t cap) {
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        return false;
+    }
+    size_t n = fread(buf, 1, cap - 1, f);
+    buf[n] = 0;
+    fclose(f);
+    return true;
+}
+
 static void setup(const char *board, const char *saved) {
     ACT.close();
     fake_reset();
@@ -315,6 +355,7 @@ static void setup(const char *board, const char *saved) {
     pthread_mutex_unlock(&t_mu);
     write_file(MS6_CONF_PATH, board);
     write_file(MS6_POS_PATH, saved);
+    write_file(MS6_PRESET_PATH, NULL);
 }
 
 // Until the stepping thread waits for work: the model's clock moves on every
@@ -660,6 +701,71 @@ TEST calibrating_only_what_was_not_saved(void) {
     PASS();
 }
 
+// A preset is where the head was when it was set, kept across a restart; a
+// go-to drives each axis back to it, and a cleared one goes nowhere.
+TEST presets_set_go_and_clear(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    fake_stops(7360, 1240);
+    ASSERT(open_idle());
+    ASSERT(ACT.has_presets());
+    ASSERT_FALSE(ACT.preset(PTZ_PRESET_GO, 1));   // not set yet
+    ASSERT(ACT.preset(PTZ_PRESET_SET, 1));
+    char text[256];
+    ASSERT(read_text(MS6_PRESET_PATH, text, sizeof text));
+    ASSERT_STR_EQ("1 3680 620\n", text);
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 1500, 0));
+    ASSERT(ACT.move_steps(PTZ_DOWN, 400, 0));
+    wait_idle();
+    ASSERT(ACT.preset(PTZ_PRESET_SET, 7));
+    ASSERT(ACT.preset(PTZ_PRESET_GO, 1));
+    wait_idle();
+    ASSERT_EQ(3680, fake_head(MS6_PAN));
+    ASSERT_EQ(620, fake_head(MS6_TILT));
+    ACT.close();
+    ASSERT(open_idle());
+    ASSERT(ACT.preset(PTZ_PRESET_GO, 7));
+    wait_idle();
+    ASSERT_EQ(5180, fake_head(MS6_PAN));
+    ASSERT_EQ(220, fake_head(MS6_TILT));
+    ASSERT(ACT.preset(PTZ_PRESET_CLEAR, 7));
+    ASSERT(read_text(MS6_PRESET_PATH, text, sizeof text));
+    ASSERT_STR_EQ("1 3680 620\n", text);
+    ASSERT_FALSE(ACT.preset(PTZ_PRESET_GO, 7));
+    ASSERT_FALSE(ACT.preset(PTZ_PRESET_GO, 0));
+    ASSERT_FALSE(ACT.preset(PTZ_PRESET_SET, 256));
+    PASS();
+}
+
+// A go-to that arrives while a segment is on the chip counts from where that
+// segment leaves the head.
+static void go_to_2(void) { ACT.preset(PTZ_PRESET_GO, 2); }
+
+TEST a_go_to_during_a_segment_lands_on_the_preset(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    fake_stops(7360, 1240);
+    ASSERT(open_idle());
+    ASSERT(ACT.preset(PTZ_PRESET_SET, 2));
+    for (int i = 0; i < 2; i++) {
+        ACT.emit(i ? PTZ_UP : PTZ_RIGHT, 0);
+        fake_at_ms(fake_now_ms() + 1100, go_to_2);
+        wait_idle();
+        ASSERT_EQ(3680, fake_head(MS6_PAN));
+        ASSERT_EQ(620, fake_head(MS6_TILT));
+    }
+    PASS();
+}
+
+// With no travel there is no position to store, and no presets are offered.
+TEST no_presets_without_a_travel(void) {
+    setup(NULL, NULL);
+    ASSERT(open_idle());
+    ASSERT_FALSE(ACT.has_presets());
+    ASSERT_FALSE(ACT.preset(PTZ_PRESET_SET, 1));
+    PASS();
+}
+
 // One coil bit for 300 ms, then both clear; never both, never left set.
 TEST day_and_night_pulse_the_coil(void) {
     setup(TRAVEL, NULL);
@@ -843,6 +949,7 @@ TEST what_the_head_carries(void) {
     ASSERT(ACT.honours_speed);
     ASSERT(ACT.reports_motion);
     ASSERT(ACT.frame_steps == NULL);
+    ASSERT(ACT.preset != NULL && ACT.has_presets != NULL);
     ASSERT_EQ(-1, ACT.fd());
     PASS();
 }
@@ -868,6 +975,9 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(the_saved_position_survives_a_move_that_counts_nothing);
     RUN_TEST(calibrating_when_the_board_asks);
     RUN_TEST(calibrating_only_what_was_not_saved);
+    RUN_TEST(presets_set_go_and_clear);
+    RUN_TEST(a_go_to_during_a_segment_lands_on_the_preset);
+    RUN_TEST(no_presets_without_a_travel);
     RUN_TEST(day_and_night_pulse_the_coil);
     RUN_TEST(a_pulse_waits_for_the_motor);
     RUN_TEST(night_mode_leaves_a_counted_move_to_finish);

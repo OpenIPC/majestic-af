@@ -77,7 +77,7 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   are no diagonals. `/etc/ms32006.conf` describes the chip and the head (`device`,
   `address`, `pan_travel`, `tilt_travel`, `pan_left`, `tilt_up`, `pan_speed` /
   `tilt_speed`, `pan_start_speed` / `tilt_start_speed` and `ramp_steps`,
-  `pan_calibrate_speed` / `tilt_calibrate_speed`, `calibrate`, `restore`, `pos_file`); without it
+  `pan_calibrate_speed` / `tilt_calibrate_speed`, `calibrate`, `restore`, `pos_file`, `preset_file`); without it
   the chip is looked for on `/dev/i2c-2` at 0x10 and no travel is known. A move
   starts slow and climbs, since a tilt motor lifting the head stalls when started at
   speed, and runs as short counted segments, so a stop lands within about 250 ms.
@@ -87,7 +87,11 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   The head is driven into its stops only on a board that sets `calibrate=1`, once at open,
   and only on an axis the saved file does not cover, because repeated stop hits have
   latched this chip. No command calibrates it again: a restart of majestic with no saved
-  position does. `day` and `night` pulse the filter coil for 300 ms with the motor
+  position does. Where a travel is known the head has presets: a preset stores the
+  counted position, in `/etc/ms32006.presets` (or `preset_file`), and a go-to drives
+  pan and then tilt back to it. A go-to of the whole pan travel takes longer than
+  `ptz.presetMs`; the head goes on to the preset and reports its own motion.
+  `day` and `night` pulse the filter coil for 300 ms with the motor
   idle, between two segments of a move in progress, which then goes on. majestic's
   night mode sends them at each switch. The chip times its steps from a 15 MHz clock the SoC provides; without
   it the chip answers on the bus and runs nothing, and the backend logs `no 15 MHz
@@ -155,8 +159,8 @@ low once the last byte has left the UART. It is off by default (-1), and a pin
 that cannot be driven leaves the port closed rather than sending into nothing.
 The serial pads themselves are the board's to mux.
 
-A Pelco-D pan/tilt head's own stored positions are reachable through the
-`ptzpreset` command (`set:<n>`, `go:<n>`, `clear:<n>`), offered as
+A pan/tilt head's stored positions (a Pelco-D head's own, or the `ms32006`
+backend's) are reachable through the `ptzpreset` command (`set:<n>`, `go:<n>`, `clear:<n>`), offered as
 ` presets=1-<N>` on the capability line where the pan/tilt motor has them.
 `ptz.presetMax` (default 32; many bases use 33 and up for menu calls, 0 offers
 none) bounds N, and a go-to holds the head for `ptz.presetMs` (default 4000 ms)

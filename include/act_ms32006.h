@@ -26,6 +26,13 @@
 #ifndef MS6_POS_PATH
 #define MS6_POS_PATH "/tmp/ms32006.pos"
 #endif
+// Where the stored positions (presets) are kept, unless the board names
+// another file (preset_file). Persistent, since an operator sets them once.
+#ifndef MS6_PRESET_PATH
+#define MS6_PRESET_PATH "/etc/ms32006.presets"
+#endif
+// Presets 1..MS6_PRESETS, the range of Pelco-D's.
+#define MS6_PRESETS 255
 
 enum { MS6_PAN = 0, MS6_TILT = 1, MS6_AXES = 2 };
 
@@ -104,6 +111,7 @@ typedef struct Ms6Config {
     // Take the position the last run saved in pos_file, when it has one.
     bool restore;
     char pos_file[96];
+    char preset_file[96];
 } Ms6Config;
 
 void ms6_config_defaults(Ms6Config *c);
@@ -214,6 +222,12 @@ double ms6_norm_pos(const Ms6Config *c, int axis, int pos);
 // Returns how many axes are known.
 int ms6_parse_pos(const Ms6Config *c, const char *line, int pos[MS6_AXES],
                   bool known[MS6_AXES]);
+
+// Read one line of the preset file, "n pan tilt", into its number and
+// position, with the axes it vouches for as ms6_parse_pos() does. False for a
+// number outside 1..MS6_PRESETS or a line that vouches for no axis.
+bool ms6_parse_preset(const Ms6Config *c, const char *line, int *n, int pos[MS6_AXES],
+                      bool known[MS6_AXES]);
 
 // ---- the bus seam -----------------------------------------------------------
 //

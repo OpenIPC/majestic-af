@@ -169,6 +169,14 @@ static bool s_probe_wanted = false;
 static long long s_probe_at;
 // The last open found no chip that runs, when, and what was wrong: for the
 // back-off, and so the reason is logged once and not on every retry.
+// The stored positions, in steps; -1 on an axis the preset does not cover,
+// and on both for a preset not set.
+static int s_preset[MS6_PRESETS + 1][MS6_AXES];
+// A go-to asked for and not yet armed, and whether a segment is on the chip.
+// The go-to is armed by the stepping thread between segments, when the count
+// of the position is current.
+static int s_goto = 0;
+static bool s_in_segment = false;
 static bool s_refused = false;
 static long long s_refused_at;
 static enum Ms6Health s_refused_why;
@@ -246,6 +254,50 @@ static void forget_saved_pos(void) {
         s_pos_saved = false;
         s_dirty = true;
     }
+}
+
+static void load_presets(void) {
+    memset(s_preset, 0xff, sizeof s_preset);
+    FILE *f = fopen(s_cfg.preset_file, "r");
+    if (!f) {
+        return;
+    }
+    char line[64];
+    while (fgets(line, sizeof line, f)) {
+        int n, pos[MS6_AXES];
+        bool known[MS6_AXES];
+        if (ms6_parse_preset(&s_cfg, line, &n, pos, known)) {
+            for (int a = 0; a < MS6_AXES; a++) {
+                s_preset[n][a] = known[a] ? pos[a] : -1;
+            }
+        }
+    }
+    fclose(f);
+}
+
+// Written whole to a file beside it and renamed over it, so a power cut
+// leaves the old set or the new one.
+static bool save_presets(void) {
+    char tmp[sizeof s_cfg.preset_file + 4];
+    snprintf(tmp, sizeof tmp, "%s.new", s_cfg.preset_file);
+    FILE *f = fopen(tmp, "w");
+    if (!f) {
+        log_e("ms32006: cannot write %s: %s", tmp, strerror(errno));
+        return false;
+    }
+    for (int n = 1; n <= MS6_PRESETS; n++) {
+        if (s_preset[n][MS6_PAN] >= 0 || s_preset[n][MS6_TILT] >= 0) {
+            fprintf(f, "%d %d %d\n", n, s_preset[n][MS6_PAN], s_preset[n][MS6_TILT]);
+        }
+    }
+    bool ok = fflush(f) == 0 && fsync(fileno(f)) == 0;
+    ok = fclose(f) == 0 && ok;
+    if (!ok || rename(tmp, s_cfg.preset_file) != 0) {
+        log_e("ms32006: cannot write %s: %s", s_cfg.preset_file, strerror(errno));
+        unlink(tmp);
+        return false;
+    }
+    return true;
 }
 
 // ---- the chip ---------------------------------------------------------------
@@ -563,6 +615,22 @@ static void calibrate(const bool which[MS6_AXES]) {
     pthread_mutex_unlock(&s_mu);
 }
 
+static bool arm_locked(enum PtzVerb v, int speed, int steps);
+
+// Arm the go-to to preset s_goto from the position as counted now. Under
+// s_mu, on the stepping thread, with no segment on the chip.
+static void goto_locked(void) {
+    static const enum PtzVerb toward[MS6_AXES][2] = {{PTZ_LEFT, PTZ_RIGHT}, {PTZ_DOWN, PTZ_UP}};
+    const int *p = s_preset[s_goto];
+    s_goto = 0;
+    for (int a = 0; a < MS6_AXES; a++) {
+        if (p[a] >= 0 && s_known[a] && !s_lost[a] && p[a] != s_pos[a]) {
+            int d = p[a] - s_pos[a];
+            arm_locked(toward[a][d > 0], 0, d > 0 ? d : -d);
+        }
+    }
+}
+
 static void *step_thread(void *arg) {
     (void)arg;
     pthread_mutex_lock(&s_mu);
@@ -621,6 +689,10 @@ static void *step_thread(void *arg) {
             }
             continue;
         }
+        if (s_goto) {
+            goto_locked();
+            continue;
+        }
         if (!s_dir[s_cur] && s_dir[!s_cur]) {
             s_cur = !s_cur;
         }
@@ -664,9 +736,11 @@ static void *step_thread(void *arg) {
         unsigned gen = s_gen[axis];
         s_limit_said[axis][dir < 0] = false;
         forget_saved_pos();
+        s_in_segment = true;
         pthread_mutex_unlock(&s_mu);
         enum Ran r = run_segment(axis, ms6_dir_bit(&s_cfg, axis, dir), seg, axis);
         pthread_mutex_lock(&s_mu);
+        s_in_segment = false;
         if (r != RAN_OK) {
             fault_locked(axis, r);
             continue;
@@ -720,6 +794,7 @@ static bool ms6_open(void) {
         return false;
     }
     load_config();
+    load_presets();
     if (!io->open(s_cfg.device, s_cfg.address)) {
         refuse(MS6_SILENT);
         pthread_mutex_unlock(&s_mu);
@@ -745,6 +820,8 @@ static bool ms6_open(void) {
     }
     memset(s_limit_said, 0, sizeof s_limit_said);
     s_coil = 0;
+    s_goto = 0;
+    s_in_segment = false;
     s_health = MS6_HEALTHY;
     s_probe_wanted = false;
     s_dirty = s_pos_saved = false;
@@ -833,6 +910,7 @@ static bool ms6_emit(enum PtzVerb v, int speed) {
     pthread_mutex_lock(&s_mu);
     bool ok = true;
     if (v == PTZ_STOP) {
+        s_goto = 0;
         s_dir[MS6_PAN] = s_dir[MS6_TILT] = 0;
         s_left[MS6_PAN] = s_left[MS6_TILT] = -1;
         if (s_calibrating) {
@@ -851,6 +929,7 @@ static bool ms6_emit(enum PtzVerb v, int speed) {
         }
     } else {
         ok = arm_locked(v, speed, -1);
+        s_goto = ok ? 0 : s_goto;   // a move replaces a go-to not yet armed
     }
     pthread_cond_signal(&s_cv);   // wake the stepping thread; never blocks
     pthread_mutex_unlock(&s_mu);
@@ -861,6 +940,7 @@ static bool ms6_move_steps(enum PtzVerb v, int steps, int speed) {
     pthread_mutex_lock(&s_mu);
     bool ok = steps > 0 && arm_locked(v, speed, steps);
     if (ok) {
+        s_goto = 0;
         pthread_cond_signal(&s_cv);
     }
     pthread_mutex_unlock(&s_mu);
@@ -890,6 +970,55 @@ static bool ms6_position(double *pan, double *tilt, bool *pan_known, bool *tilt_
     }
     pthread_mutex_unlock(&s_mu);
     return *pan_known || *tilt_known;
+}
+
+// A preset holds the position of each axis that has one counted. A go-to
+// stops the head and drives each such axis back to it as one counted move,
+// pan and then tilt (goto_locked). An axis with no position now, or none in
+// the preset, stays where it is. A preset is set only with no segment on the
+// chip, so the position it takes is where the head is.
+static bool ms6_preset(enum PtzPresetOp op, int n) {
+    if (n < 1 || n > MS6_PRESETS) {
+        return false;
+    }
+    pthread_mutex_lock(&s_mu);
+    bool ok = false;
+    bool any = false;
+    int *p = s_preset[n];
+    if (op == PTZ_PRESET_CLEAR) {
+        p[MS6_PAN] = p[MS6_TILT] = -1;
+        ok = save_presets();
+    } else if (op == PTZ_PRESET_SET && usable_locked()) {
+        for (int a = 0; a < MS6_AXES; a++) {
+            bool here = limited(a) && s_known[a] && !s_in_segment;
+            p[a] = here ? s_pos[a] : -1;
+            any = any || here;
+        }
+        ok = any && save_presets();
+        if (ok) {
+            log_i("ms32006: preset %d is %d/%d", n, p[MS6_PAN], p[MS6_TILT]);
+        }
+    } else if (op == PTZ_PRESET_GO && usable_locked()) {
+        for (int a = 0; a < MS6_AXES; a++) {
+            any = any || (p[a] >= 0 && s_known[a] && !s_lost[a]);
+        }
+        ok = any;
+        if (ok) {
+            s_dir[MS6_PAN] = s_dir[MS6_TILT] = 0;
+            s_left[MS6_PAN] = s_left[MS6_TILT] = -1;
+            s_goto = n;
+            pthread_cond_signal(&s_cv);
+        }
+    }
+    pthread_mutex_unlock(&s_mu);
+    return ok;
+}
+
+static bool ms6_has_presets(void) {
+    pthread_mutex_lock(&s_mu);
+    bool h = s_open && (limited(MS6_PAN) || limited(MS6_TILT));
+    pthread_mutex_unlock(&s_mu);
+    return h;
 }
 
 static bool ms6_has(enum PtzVerb v) {
@@ -930,6 +1059,8 @@ const Actuator act_ms32006 = {
     // whose magnification this backend never learns, so a fixed figure would
     // send a client's centring moves wide whenever the lens is zoomed in.
     .position = ms6_position,
+    .preset = ms6_preset,
+    .has_presets = ms6_has_presets,
     .has = ms6_has,
     .admits = ms6_admits,
     .wake_blob = ms6_wake_noop,
