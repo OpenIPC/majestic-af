@@ -294,8 +294,11 @@ static bool execute_pending(const char *sock_path, const struct MdCmd *cmd) {
     if (rc != 0) {
         log_w("act_motorsd: move verb %d dur=%u failed: %s",
               (int)cmd->verb, dur, err[0] ? err : "unknown");
-        /* Never reissue a non-idempotent counted/continuous move after send. */
-        reset_cmd_client();
+        /* Keep the socket open on policy rejections (e.g. soft/hard limit reached)
+         * so md_transport_ok does not wedge majestic into returning "unavailable". */
+        if (strstr(err, "limit reached") == NULL) {
+            reset_cmd_client();
+        }
         return false;
     }
     return true;
@@ -487,6 +490,11 @@ static void *md_evt_worker(void *arg) {
             pthread_mutex_unlock(&md_mu);
             usleep(200000);
             continue;
+        }
+        if (rc >= 0) {
+            pthread_mutex_lock(&md_mu);
+            md_transport_ok = true;
+            pthread_mutex_unlock(&md_mu);
         }
         if (rc > 0) {
             float mag = 0.0f;
