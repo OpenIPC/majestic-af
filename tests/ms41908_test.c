@@ -810,6 +810,50 @@ TEST the_longest_line(void) {
     PASS();
 }
 
+// On a lens whose zoom homes at tele, homing takes the zoom back by driving it wide,
+// which ends as a zoom-out does and is bounced like one. The zoom comes to rest at
+// its saved count approached from wide, where a tele approach to that count leaves
+// it, and focus is on the table for it. The core hears one move.
+// The saved magnification outlives the test, so it runs last.
+TEST homing_back_wide_is_bounced(void) {
+    char text[1024];
+    MsBoard b;
+    ms_board_defaults(&b);
+    ASSERT(ms_board_line(&b, "track=0:300,522:500,1044:900"));
+    MsLens l = MS_LENS_DEFAULT;
+    l.zoom_max = 1044;
+    l.mag_max = 2.9f;
+    open_board();
+    snprintf(text, sizeof text, "%szoom_home=tele\nzoom_out_overshoot=40\n", BOARD);
+    write_board(text);
+    fake_backlash(0, SLACK);
+    fake_place(0, 300 * 16);   // where the saved magnification says
+    ASSERT(ACT.seed_mag(ms_lens_zoom_mag(&l, 300)));
+    ASSERT(ACT.open());
+    wait_idle();
+    ASSERT(logged("homed, zoom at 300 of 1044"));
+    ASSERT_EQ(300 * 16, fake_pos(0));
+    ASSERT_EQ(ms_track_focus(&b, 300), ACT.focus_pos());
+    ASSERT_EQ(ms_track_focus(&b, 300) * 20, fake_pos(1));
+    // From the end: the tele leg, then the return and the wide leg as one run.
+    int up = 0, down = 0;
+    for (int i = fake_bursts() - 1; i >= 0; i--) {
+        FakeBurst z = fake_burst_at(i);
+        if (!z.units[0]) continue;
+        if (z.dir[0] < 0 && up) break;
+        if (z.dir[0] < 0) down += z.units[0];
+        else up += z.units[0];
+    }
+    ASSERT_EQ(40 * 16, down);
+    ASSERT_EQ((300 + 40) * 16, up);
+    pthread_mutex_lock(&t_mu);
+    int starts = t_zoom_starts, stops = t_zoom_stops;
+    pthread_mutex_unlock(&t_mu);
+    ASSERT_EQ(2, starts);   // the seek into the stop, then the return with its bounce
+    ASSERT_EQ(2, stops);
+    PASS();
+}
+
 TEST board_needs_its_bus(void) {
     open_board();
     fake_device_present(false);
@@ -841,4 +885,5 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(board_overrides_are_said);
     RUN_TEST(unset_boolean_is_not_said_overridden);
     RUN_TEST(the_longest_line);
+    RUN_TEST(homing_back_wide_is_bounced);   // last: its saved magnification stays
 }
