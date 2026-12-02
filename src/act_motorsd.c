@@ -491,12 +491,10 @@ static void *md_evt_worker(void *arg) {
             usleep(200000);
             continue;
         }
-        if (rc >= 0) {
+        if (rc > 0) {
             pthread_mutex_lock(&md_mu);
             md_transport_ok = true;
             pthread_mutex_unlock(&md_mu);
-        }
-        if (rc > 0) {
             float mag = 0.0f;
             if (motors_zoom_magnification(evt, &mag, NULL)) {
                 md_record_zoom(mag);
