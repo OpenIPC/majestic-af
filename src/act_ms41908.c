@@ -1222,6 +1222,9 @@ static void board_overrides_int(const char *setting, const char *key, int board,
 
 static void board_overrides_bool(const char *setting, const char *key, const char *board_val,
                                  bool board) {
+    // An unset boolean reads as false, so only its text tells whether the owner set it.
+    const char *set = config_get_string("ptz", setting);
+    if (!set || !*set) return;
     bool v = config_get_boolean("ptz", setting);
     if (v != board) board_overrides(setting, key, board_val, v ? "true" : "false");
 }

@@ -55,8 +55,10 @@ bool sdk_get_focus_value(unsigned *fv) {
 }
 
 // The ptz.lens* settings the WebUI shows; 0 and false are what an unset one reads.
+// t_lens_home is -1 while ptz.lensHome is unset, which reads as false and as an
+// empty string.
 static int t_lens_zoom_steps, t_lens_focus_steps;
-static bool t_lens_home;
+static int t_lens_home = -1;
 
 int config_get_int(const char *path, const char *key) {
     (void)path;
@@ -67,11 +69,12 @@ int config_get_int(const char *path, const char *key) {
 
 bool config_get_boolean(const char *path, const char *key) {
     (void)path;
-    return !strcmp(key, "lensHome") && t_lens_home;
+    return !strcmp(key, "lensHome") && t_lens_home > 0;
 }
 
 const char *config_get_string(const char *path, const char *key) {
-    (void)path, (void)key;
+    (void)path;
+    if (!strcmp(key, "lensHome") && t_lens_home >= 0) return t_lens_home ? "true" : "false";
     return "";
 }
 
@@ -301,7 +304,7 @@ static void log_clear(void) {
 static void setup(void *arg) {
     (void)arg;
     t_lens_zoom_steps = t_lens_focus_steps = 0;
-    t_lens_home = false;
+    t_lens_home = -1;
     pthread_mutex_lock(&t_mu);
     t_zoom_starts = t_zoom_stops = 0;
     pthread_mutex_unlock(&t_mu);
@@ -765,12 +768,27 @@ TEST board_overrides_are_said(void) {
     open_board();
     t_lens_zoom_steps = 2610;
     t_lens_focus_steps = 1550;   // what the file says too: nothing to tell
-    t_lens_home = false;
+    t_lens_home = 0;
     ASSERT(ACT.open());
     ASSERT(logged("sets zoom_travel=1044, so ptz.lensZoomSteps (2610) is not used"));
     ASSERT_FALSE(logged("ptz.lensFocusSteps"));
     ASSERT(logged("sets home=1, so ptz.lensHome (false) is not used"));
     ASSERT_FALSE(logged("ptz.lensZoomMax"));   // unset
+    PASS();
+}
+
+// An unset boolean reads as false, which is no value the owner chose: the file
+// overriding it is not said. One set to what the file says is not said either.
+TEST unset_boolean_is_not_said_overridden(void) {
+    for (int home = -1; home <= 1; home += 2) {
+        open_board();
+        t_lens_home = home;
+        log_clear();
+        ASSERT(ACT.open());
+        ASSERT(logged("homing the lens"));
+        ASSERT_FALSE(logged("ptz.lensHome"));
+        ACT.close();
+    }
     PASS();
 }
 
@@ -821,5 +839,6 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(a_failed_burst_ends_the_bounce);
     RUN_TEST(no_bounce_at_the_wide_end);
     RUN_TEST(board_overrides_are_said);
+    RUN_TEST(unset_boolean_is_not_said_overridden);
     RUN_TEST(the_longest_line);
 }
