@@ -135,6 +135,26 @@ static int head_presets = 1;   /* the head stores positions (a Pelco-D base) */
 static bool head_preset(enum PtzPresetOp op, int n) { note('P', (int)op * 1000 + n); return true; }
 static bool head_has_presets(void) { return head_presets != 0; }
 
+// A head that calibrates (an ms32006), when the test puts these in its vtable.
+static Actuator head;
+static bool head_can_cal = true, head_cal_ok = true, head_cal_running = false;
+static bool head_can_calibrate(void) { return head_can_cal; }
+static bool head_calibrate(void) {
+    note('C', 0);
+    if (head_cal_ok) {
+        head_cal_running = true;
+    }
+    return head_cal_ok;
+}
+static bool head_calibrating(void) { return head_cal_running; }
+static void head_calibrates(bool on) {
+    head.can_calibrate = on ? head_can_calibrate : NULL;
+    head.calibrate = on ? head_calibrate : NULL;
+    head.calibrating = on ? head_calibrating : NULL;
+    head_can_cal = head_cal_ok = true;
+    head_cal_running = false;
+}
+
 static Actuator head = {
     .name = "pelco",
     .honours_speed = true,
@@ -646,6 +666,7 @@ static void start_with_head(bool lens_reports) {
 }
 
 static void stop_with_head(void) {
+    head_calibrates(false);
     head_stop_fails = false;
     lens_daynight = true;
     head_ircut = false;
@@ -1183,6 +1204,62 @@ TEST a_lens_without_day_and_night_leaves_them_to_the_head(void) {
     PASS();
 }
 
+// A calibration is offered where the pan/tilt motor can be asked for one, and
+// said to run while it does, both before the head's own tokens.
+TEST calibration_is_offered_before_the_heads_tokens(void) {
+    char caps[PTZ_CAPS_MAX];
+    start_with_head(false);
+    ASSERT_EQ(NULL, strstr(motion_describe(caps, sizeof caps), "calibrat"));
+    head_calibrates(true);
+    ASSERT(strstr(motion_describe(caps, sizeof caps),
+                  " presets=1-32 calibrate=1 head=pelco-d headstate=ready"));
+    head_cal_running = true;
+    ASSERT(strstr(motion_describe(caps, sizeof caps),
+                  " presets=1-32 calibrate=1 calibrating=1 head=pelco-d headstate=ready"));
+    head_can_cal = false;
+    head_cal_running = false;
+    ASSERT_EQ(NULL, strstr(motion_describe(caps, sizeof caps), "calibrat"));
+    stop_with_head();
+    PASS();
+}
+
+// The request reaches the head that carries pan and tilt, after the other
+// motor's move is stopped and a focus pass is preempted. Nothing holds the
+// wire for it: the head refuses other verbs itself while it seeks.
+TEST a_calibration_goes_to_the_head(void) {
+    start_with_head(false);
+    ASSERT_EQ(MOTION_CALIBRATE_NONE, motion_calibrate());   // the head has none
+    ASSERT_EQ(0, ev_n);
+    head_calibrates(true);
+    ASSERT(motion_move(PTZ_TELE, 1000));
+    int before = preempts;
+    ASSERT_EQ(MOTION_CALIBRATE_RUNNING, motion_calibrate());
+    ASSERT(preempts > before);
+    ASSERT(event(1, 'L', PTZ_STOP));   // the zoom stopped first
+    ASSERT(event(2, 'C', 0));
+    ASSERT_FALSE(motion_manual_active());
+    head_cal_ok = false;   // the head's chip is not working
+    ASSERT_EQ(MOTION_CALIBRATE_UNAVAILABLE, motion_calibrate());
+    head_can_cal = false;
+    ASSERT_EQ(MOTION_CALIBRATE_NONE, motion_calibrate());
+    stop_with_head();
+
+    use_head = true;   // a head that will not open, but could calibrate
+    head_opens = false;
+    start(false);
+    head_calibrates(true);
+    ASSERT_EQ(MOTION_CALIBRATE_UNAVAILABLE, motion_calibrate());
+    for (int i = 0; i < ev_n; i++) {
+        ASSERT(ev[i].who != 'C');
+    }
+    stop_with_head();
+
+    start(false);   // no head, and a lens that cannot calibrate
+    ASSERT_EQ(MOTION_CALIBRATE_NONE, motion_calibrate());
+    stop();
+    PASS();
+}
+
 // A night-mode switch never opens a port: with the motor shut (ptz.enabled
 // off leaves it so), nothing is pulsed and nothing is opened.
 TEST night_mode_opens_nothing(void) {
@@ -1247,6 +1324,8 @@ SUITE(motion_report_suite) {
     RUN_TEST(an_operators_day_goes_to_a_head_that_owns_the_filter);
     RUN_TEST(a_lens_without_day_and_night_leaves_them_to_the_head);
     RUN_TEST(night_mode_opens_nothing);
+    RUN_TEST(calibration_is_offered_before_the_heads_tokens);
+    RUN_TEST(a_calibration_goes_to_the_head);
 }
 
 GREATEST_MAIN_DEFS();

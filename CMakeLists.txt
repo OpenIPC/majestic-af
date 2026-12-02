@@ -178,6 +178,13 @@ if(NOT CMAKE_CROSSCOMPILING)
     target_link_libraries(motion_report_test PRIVATE pthread)
     add_test(NAME motion_report COMMAND motion_report_test)
 
+    # plugin.c's command adapter: the answers the core reads, with the engine,
+    # motion.c and the settings description stubbed.
+    add_executable(plugin_test tests/plugin_test.c src/plugin.c src/proto.c)
+    target_include_directories(plugin_test PRIVATE include tests)
+    target_compile_definitions(plugin_test PRIVATE FILE_BASENAME="plugin")
+    add_test(NAME plugin COMMAND plugin_test)
+
     # act_uart.c's open against a pseudo-terminal: the line it reports is the
     # one the tty was set to, and a port with no line to set is not opened.
     add_executable(act_uart_test tests/act_uart_test.c src/act_uart.c src/actuator.c src/proto.c)

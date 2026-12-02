@@ -119,6 +119,7 @@ int g_seed_dir = 0;       /* and the side it said the lens arrived from */
 bool motion_seed_focus(long pos, int dir) { g_seed_focus = pos; g_seed_dir = dir; return g_seed_ok != 0; }
 bool motion_focus_rehomes(void) { return g_port_open && g_rehomes; }
 bool motion_preset(enum PtzPresetOp op, int n) { (void)op; (void)n; return g_port_open != 0; }
+enum MotionCalibrate motion_calibrate(void) { return MOTION_CALIBRATE_NONE; }
 // The model lens is continuous (af2), not a microstep stepper, so the af3 focus path is off.
 bool motion_focus_stepper(long *s, long *b) { (void)s; (void)b; return false; }
 int motion_focus_step(int d, int n) { (void)d; (void)n; return -1; }

@@ -995,6 +995,52 @@ bool motion_preset(enum PtzPresetOp op, int n) {
     return true;
 }
 
+// The head runs the seek by itself and reports its own motion, so nothing here
+// holds the wire for it: the head refuses other pan/tilt verbs until it is
+// over. What was running before ends here, the other motor's move with a stop
+// and the head's own inside its calibrate().
+enum MotionCalibrate motion_calibrate(void) {
+    motion_ready();
+    pthread_mutex_lock(&mo_mu);
+    const Actuator *pt = mo_head ? mo_head : mo_act;
+    bool can = pt && pt->calibrate && pt->can_calibrate && pt->can_calibrate();
+    pthread_mutex_unlock(&mo_mu);
+    if (!can) {
+        return MOTION_CALIBRATE_NONE;
+    }
+    af_preempt();   // the picture is about to swing: a pass measuring it is void
+    pthread_mutex_lock(&mo_mu);
+    const Actuator *a = mo_open ? owner(PTZ_LEFT) : NULL;
+    if (a && a == mo_act && mo_engine_driving && emit_lens_locked(PTZ_STOP)) {
+        mo_engine_driving = false;
+        report_focus_locked();
+    }
+    if (!a || a != pt || !stop_other_locked(a) || !a->calibrate()) {
+        pthread_mutex_unlock(&mo_mu);
+        return MOTION_CALIBRATE_UNAVAILABLE;
+    }
+    if (mo_verb != PTZ_STOP) {
+        // An earlier pan or zoom is not booked a focus pass here: one would
+        // start while the head is still seeking. It stays booked for the end
+        // of the next move.
+        long now = now_ms();
+        mo_preset_running = false;
+        mo_bounce = 0;
+        mo_counted = false;
+        mo_verb = PTZ_STOP;
+        mo_idle_since = now;
+        report_motion_locked();
+        if (mo_zoom_moving) {
+            mo_zoom_moving = false;
+            mo_zoom_settle_until = now + (mo_act ? mo_act->zoom_settle_ms : 0);
+            mo_zoom_late_until = now + (mo_act ? mo_act->zoom_late_ms : 0);
+            report_focus_locked();
+        }
+    }
+    pthread_mutex_unlock(&mo_mu);
+    return MOTION_CALIBRATE_RUNNING;
+}
+
 bool motion_follow_night(bool night) {
     const enum PtzVerb v = night ? PTZ_NIGHT : PTZ_DAY;
     // Only a motor already open: a night-mode switch is no reason to open a
@@ -1293,6 +1339,16 @@ const char *motion_describe(char *buf, size_t n) {
     if (pt && pt->has_presets && pt->has_presets() && pmax > 0) {
         size_t used_ = strlen(buf);
         snprintf(buf + used_, n > used_ ? n - used_ : 0, " presets=1-%d", pmax);
+    }
+    // A calibration the pan/tilt motor can be asked for (motion_calibrate), and
+    // whether one runs now, whoever started it.
+    if (pt && pt->calibrate && pt->can_calibrate && pt->can_calibrate()) {
+        size_t used_ = strlen(buf);
+        snprintf(buf + used_, n > used_ ? n - used_ : 0, " calibrate=1");
+    }
+    if (pt && pt->calibrating && pt->calibrating()) {
+        size_t used_ = strlen(buf);
+        snprintf(buf + used_, n > used_ ? n - used_ : 0, " calibrating=1");
     }
     if (head) {
         // Last, so every token a core already reads stays where it was.

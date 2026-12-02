@@ -61,6 +61,15 @@ static const char *do_ptz(const char *val) {
     if (!*val) {
         return motion_describe(ptz_caps, sizeof ptz_caps);
     }
+    // Not a verb of the wire's (proto.c), so it is taken before the parse,
+    // which would refuse it. It takes no duration or speed.
+    if (!strcmp(val, "calibrate")) {
+        switch (af_ptz_calibrate()) {
+        case MOTION_CALIBRATE_RUNNING:     return "calibrating";
+        case MOTION_CALIBRATE_UNAVAILABLE: return "unavailable";
+        default:                           return NULL;
+        }
+    }
 
     PtzCommand c;
     if (!ptz_command_parse(val, &c)) {

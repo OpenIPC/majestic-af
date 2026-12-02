@@ -97,6 +97,17 @@ bool motion_focus_rehomes(void);
 bool motion_preset(enum PtzPresetOp op, int n);
 int motion_preset_max(void);
 
+// A calibration of the pan/tilt motor, asked for by an operator
+// (Actuator.calibrate). NONE where that motor cannot calibrate,
+// UNAVAILABLE where it can but is not working, RUNNING when one started or
+// was already running. Returns at once.
+enum MotionCalibrate {
+    MOTION_CALIBRATE_NONE = 0,
+    MOTION_CALIBRATE_UNAVAILABLE,
+    MOTION_CALIBRATE_RUNNING,
+};
+enum MotionCalibrate motion_calibrate(void);
+
 // Is the transport open? Readiness that does not depend on motion_fd(): a backend
 // with no descriptor (the SPI stepper) is still fully open. No side effects.
 bool motion_is_open(void);
@@ -239,6 +250,8 @@ bool af_ptz_step(enum PtzVerb v, int steps, int pct);
 bool af_ptz_position(double *pan, double *tilt, bool *pan_known, bool *tilt_known);
 // A stored position on the pan/tilt motor: set, go to, or clear preset n (motion_preset).
 bool af_ptz_preset(enum PtzPresetOp op, int n);
+// A calibration of the pan/tilt motor (motion_calibrate).
+enum MotionCalibrate af_ptz_calibrate(void);
 
 // Is the plugin still alive? Teardown closes the port LAST, after joining
 // everything that touches it, and a request arriving in that window must not put

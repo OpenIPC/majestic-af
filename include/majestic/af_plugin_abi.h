@@ -54,6 +54,20 @@ extern "C" {
 //       ""        -> "actuator=... port=... speed=... addr=... pulse=...
 //                     state=... verbs=..."  (the capability line)
 //       <verb>    -> "moving <verb>" | "stopped" | "unavailable"
+//       calibrate -> "calibrating" | "unavailable"; NULL from a plugin or head
+//                  that cannot. Drives the pan/tilt head into both mechanical
+//                  stops to re-zero its step count, then to preset 1 (or the
+//                  middle of the travel where 1 is not stored). Send it only
+//                  to a plugin whose capability line carries " calibrate=1".
+//                  Returns at once; "calibrating" also when one is already
+//                  running (no second seek). A "stop" does not cancel one an
+//                  operator asked for: the WebUI sends a stop on every button
+//                  release. While any calibration runs (operator, start-up or
+//                  automatic) the line carries " calibrating=1", other
+//                  pan/tilt verbs answer "unavailable", "ptzpos" leaves the
+//                  axes out, and sdk_ptz_motion() reports the seek as moving
+//                  (axis -1, upper_ms the seek's bound) until it ends.
+//       Tokens a core reads go before the head's (" head=... headstate=...").
 //       An unrecognised verb returns NULL, which the core answers as 400.
 //       <ms> of 0 is the same as none: the default pulse.
 //       <speed> is 1..100, a percentage of the lens's top rate. Send it only

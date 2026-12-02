@@ -1642,6 +1642,13 @@ bool af_ptz_preset(enum PtzPresetOp op, int n) {
     return motion_preset(op, n);
 }
 
+enum MotionCalibrate af_ptz_calibrate(void) {
+    if (!af_available() || af_shutdown) {
+        return MOTION_CALIBRATE_UNAVAILABLE;
+    }
+    return motion_calibrate();
+}
+
 bool af_ptz_move_at(enum PtzVerb v, int ms, int pct) {
     if (!af_available() || af_shutdown) {
         return false;
