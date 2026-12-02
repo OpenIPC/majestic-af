@@ -31,8 +31,16 @@ static char logbuf[65536];
 static bool t_fv_reads = true;
 static float t_mag = -1.0f;
 
+// What the core was told of the zoom: moves started and ended.
+static int t_zoom_starts, t_zoom_stops;
+
 void ptz_motion_report(int moving, int axis, long upper_ms) {
-    (void)moving, (void)axis, (void)upper_ms;
+    (void)upper_ms;
+    if (axis != 2) return;
+    pthread_mutex_lock(&t_mu);
+    if (moving) t_zoom_starts++;
+    else t_zoom_stops++;
+    pthread_mutex_unlock(&t_mu);
 }
 
 void af_zoom_report(float mag) {
@@ -61,7 +69,6 @@ bool config_get_boolean(const char *path, const char *key) {
     (void)path;
     return !strcmp(key, "lensHome") && t_lens_home;
 }
-
 
 const char *config_get_string(const char *path, const char *key) {
     (void)path, (void)key;
@@ -167,6 +174,9 @@ TEST board_lines(void) {
     ASSERT_FALSE(b.wait_stream);
     ASSERT(ms_board_line(&b, "autofocus=0"));
     ASSERT_FALSE(b.autofocus);
+    ASSERT_EQ(0, b.zoom_out_overshoot);
+    ASSERT(ms_board_line(&b, "zoom_out_overshoot=40"));
+    ASSERT_EQ(40, b.zoom_out_overshoot);
     ASSERT(ms_board_line(&b, "track = 0:300, 522:500 ,1044:900"));
     ASSERT_EQ(3, b.track_n);
     ASSERT_EQ(522, b.track_zoom[1]);
@@ -292,6 +302,9 @@ static void setup(void *arg) {
     (void)arg;
     t_lens_zoom_steps = t_lens_focus_steps = 0;
     t_lens_home = false;
+    pthread_mutex_lock(&t_mu);
+    t_zoom_starts = t_zoom_stops = 0;
+    pthread_mutex_unlock(&t_mu);
     fake_reset();
     fake_device_present(true);
     ms41908_set_io(&fake_io);
@@ -593,6 +606,127 @@ TEST saved_focus_at_zero_is_kept(void) {
     PASS();
 }
 
+// The zoom count, read back from the magnification the backend reported.
+static int zoom_count(void) {
+    pthread_mutex_lock(&t_mu);
+    float mag = t_mag;
+    pthread_mutex_unlock(&t_mu);
+    MsLens l = MS_LENS_DEFAULT;
+    l.zoom_max = 1044;
+    l.mag_max = 2.9f;
+    l.zoom_reversed = true;
+    return ms_lens_zoom_pos_for_mag(&l, mag);
+}
+
+// The board, with zoom_out_overshoot as given (<0: the key left out), on a zoom
+// gear with 25 steps of slack. Opened and homed.
+#define SLACK (25 * 16)
+static bool open_with_slack(int overshoot) {
+    char text[1024];
+    open_board();
+    if (overshoot >= 0)
+        snprintf(text, sizeof text, "%szoom_out_overshoot=%d\n", BOARD, overshoot);
+    else
+        snprintf(text, sizeof text, "%s", BOARD);
+    write_board(text);
+    fake_backlash(0, SLACK);
+    if (!ACT.open()) return false;
+    wait_idle();
+    return true;
+}
+
+// Held `bursts` zoom bursts of `v`, then stopped.
+static void zoom_for(enum PtzVerb v, int bursts) {
+    fake_at_burst(bursts, stop_lens);
+    ACT.emit(v, 0);
+    wait_idle();
+}
+
+static int zoom_bursts_since(int from) {
+    int n = 0;
+    for (int i = from; i < fake_bursts(); i++) n += fake_burst_at(i).units[0] > 0;
+    return n;
+}
+
+// The gear's slack leaves a zoom-out that many units more tele than its count.
+// With an overshoot past the slack the zoom ends approached from wide, as a
+// tele move leaves it: at its count less the slack, as the table was measured.
+// Focus ends on the table's value for that count either way.
+TEST zoom_out_overshoot_takes_up_the_slack(void) {
+    MsBoard b;
+    ms_board_defaults(&b);
+    ASSERT(ms_board_line(&b, "track=0:300,522:500,1044:900"));
+    for (int over = 0; over < 2; over++) {
+        ASSERT(open_with_slack(over ? 40 : -1));
+        zoom_for(PTZ_TELE, 20);
+        ASSERT_EQ(300, zoom_count());
+        ASSERT_EQ(300 * 16 - SLACK, fake_pos(0));   // a tele approach: the table's
+        pthread_mutex_lock(&t_mu);
+        t_zoom_starts = t_zoom_stops = 0;
+        pthread_mutex_unlock(&t_mu);
+        int from = fake_bursts();
+        zoom_for(PTZ_WIDE, 6);
+        ASSERT_EQ(210, zoom_count());
+        ASSERT_EQ(over ? 210 * 16 - SLACK : 210 * 16, fake_pos(0));
+        // The wide leg and the tele leg, 40 steps each.
+        ASSERT_EQ(6 + (over ? 6 : 0), zoom_bursts_since(from));
+        ASSERT_EQ(ms_track_focus(&b, 210), ACT.focus_pos());
+        ASSERT_EQ(ms_track_focus(&b, 210) * 20, fake_pos(1));
+        // One move to the core, the bounce included.
+        pthread_mutex_lock(&t_mu);
+        int starts = t_zoom_starts, stops = t_zoom_stops;
+        pthread_mutex_unlock(&t_mu);
+        ASSERT_EQ(1, starts);
+        ASSERT_EQ(1, stops);
+        ACT.close();
+    }
+    PASS();
+}
+
+// A stop during the bounce ends it where it is, and nothing starts it again.
+static int t_first_stop_at;
+static void stop_and_stop_again(void) {
+    t_first_stop_at = fake_bursts();
+    ACT.emit(PTZ_STOP, 0);
+    fake_at_burst(1, stop_lens);
+}
+
+TEST a_stop_during_the_bounce_ends_it(void) {
+    ASSERT(open_with_slack(40));
+    zoom_for(PTZ_TELE, 20);
+    fake_at_burst(6, stop_and_stop_again);
+    ASSERT(ACT.emit(PTZ_WIDE, 0));
+    wait_idle();
+    ASSERT_EQ(1, zoom_bursts_since(t_first_stop_at));   // the wide leg's first burst
+    ASSERT_EQ(210 - 15, zoom_count());
+    PASS();
+}
+
+// A zoom-out held to the wide end has no room to go on: no bounce. One stopped a
+// few steps short of it goes on as far as there is room, and comes back as far.
+TEST no_bounce_at_the_wide_end(void) {
+    ASSERT(open_with_slack(40));
+    zoom_for(PTZ_TELE, 4);
+    ASSERT(ACT.emit(PTZ_WIDE, 0));
+    wait_idle();
+    int from = fake_bursts();
+    ASSERT(ACT.emit(PTZ_STOP, 0));
+    wait_idle();
+    ASSERT_EQ(0, zoom_bursts_since(from));
+    ASSERT_EQ(8, zoom_count());
+    zoom_for(PTZ_TELE, 2);
+    from = fake_bursts();
+    zoom_for(PTZ_WIDE, 1);
+    ASSERT_EQ(23, zoom_count());
+    ASSERT_EQ(3, zoom_bursts_since(from));   // the move, 15 of the 40 wide, 15 back
+    FakeBurst wide = fake_burst_at(from + 1), back = fake_burst_at(from + 2);
+    ASSERT_EQ(15 * 16, wide.units[0]);
+    ASSERT_EQ(-1, wide.dir[0]);
+    ASSERT_EQ(15 * 16, back.units[0]);
+    ASSERT_EQ(+1, back.dir[0]);
+    PASS();
+}
+
 // The board file decides figures the WebUI still shows. Each one it overrides
 // with another value is said, with both values.
 TEST board_overrides_are_said(void) {
@@ -650,6 +784,9 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(held_focus_at_its_stop_is_not_tracked);
     RUN_TEST(saved_focus_at_zero_is_kept);
     RUN_TEST(board_needs_its_bus);
+    RUN_TEST(zoom_out_overshoot_takes_up_the_slack);
+    RUN_TEST(a_stop_during_the_bounce_ends_it);
+    RUN_TEST(no_bounce_at_the_wide_end);
     RUN_TEST(board_overrides_are_said);
     RUN_TEST(the_longest_line);
 }

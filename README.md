@@ -228,6 +228,7 @@ setting, so the log says at every open which ones the file overrides, with both 
 | `wait_stream` | 1 | hold every move until the focus statistic reads |
 | `autofocus` | 1 | 0: book no autofocus pass after a zoom (`/autofocus` still runs one) |
 | `track` | none | zoom-to-focus table, `zoom:focus,...` in steps from the home stops, zoom ascending |
+| `zoom_out_overshoot` | 0 | steps a zoom-out is carried on past where it stops and brought back, to take up the zoom gear's slack; 0 is off |
 
 With a `track` table, focus follows every zoom along the table (straight lines
 between its points, flat past its ends), on the same VD_FZ pulses as the zoom. A
@@ -242,9 +243,18 @@ take a few seconds. With `focus_units=20` a focus burst is 12 steps and a zoom b
 with `zoom_units=16` is 15, so any stretch of the curve that moves focus more than 12
 steps for 15 of zoom lags. A focus command preempts the catching up.
 
+The zoom gear has slack, so after a zoom-out the lens sits more tele than its count,
+while the table was measured approaching each point from the wide side. With
+`zoom_out_overshoot` the end of a zoom-out carries on wide that many steps and comes
+back tele as many, all inside the one move, so the zoom comes to rest approached from
+wide. Set it above the slack. Near the wide end the zoom-out carries on only as far as
+there is room, and a zoom-out that ends at the wide end comes back by nothing. Any
+command while it carries on or comes back ends it where it is.
+
 This example is an NT98566 camera with an AN41908 on SPI 1, VD_FZ on GPIO 227 and no
 done signal. The travels, the magnification and the table were measured on its lens,
-the table for a subject 3 m away.
+the table for a subject 3 m away, approaching each point from the wide side. Its zoom
+gear has about 25 steps of slack, which the overshoot of 40 takes up.
 
 ```
 spidev=/dev/spidev1.0
@@ -264,6 +274,7 @@ stop_clear=8
 wait_stream=0
 autofocus=0
 track=8:872,158:659,308:450,443:313,593:208,750:133,900:92,1044:67
+zoom_out_overshoot=40
 ```
 
 Focus-value support on other SoCs (Ingenic T31 has the metric) widens where the

@@ -273,6 +273,7 @@ bool ms_board_line(MsBoard *b, const char *line) {
         {"stop_clear", 0, 1000},
         {"wait_stream", 0, 1},
         {"autofocus", 0, 1},
+        {"zoom_out_overshoot", 0, 1000},
     };
 #undef KEY
     for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
@@ -295,6 +296,7 @@ bool ms_board_line(MsBoard *b, const char *line) {
         case 12: b->stop_clear = (int)v; break;
         case 13: b->wait_stream = v != 0; break;
         case 14: b->autofocus = v != 0; break;
+        case 15: b->zoom_out_overshoot = (int)v; break;
         }
         return true;
     }

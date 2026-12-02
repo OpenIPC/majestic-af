@@ -194,6 +194,11 @@ typedef struct MsBoard {
     bool wait_stream;
     // Whether the engine books an autofocus pass after a zoom.
     bool autofocus;
+    // Steps a zoom-out is carried past where it stopped and then brought back
+    // tele, so the zoom always comes to rest approached from the wide side. The
+    // zoom gear's slack otherwise leaves the lens that much more tele than its
+    // count after a zoom-out. 0: off.
+    int zoom_out_overshoot;
     // Focus position for zoom positions, both in steps from their home stops,
     // zoom ascending. Empty: no tracking.
     int track_n;

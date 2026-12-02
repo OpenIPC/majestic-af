@@ -154,6 +154,17 @@ static bool s_track_set = false;
 // track_target_locked takes a focus just homed onto its stop out to stop_clear,
 // between the steps of the pass that homed it.
 static bool s_track_held = false;
+// The end of a zoom-out (MsBoard.zoom_out_overshoot). The zoom gear has slack: after
+// a reversal toward wide the lens sits that much more tele than its count, while a
+// tracking table is measured approaching every point from the wide side. So a
+// zoom-out that ends is carried on wide and brought back tele by the same count.
+// 1 = the wide leg, 2 = the tele leg, 0 = none. The legs are counted here, on the
+// stepping thread, where the steps are: a leg clamped at the wide end is returned
+// exactly as far as it went, which a timed leg could not do.
+static int s_bounce = 0;
+static int s_bounce_left = 0;    // steps still to go on this leg
+static int s_bounce_taken = 0;   // steps the wide leg went, for the tele leg to return
+static bool s_zoom_last_wide = false;   // the last zoom burst went wide
 // Homing at open (ptz.lensHome), for a lens whose photo-interrupters read nothing
 // useful, so that no position is ever a guess: 1 = ramming zoom into its home
 // stop, 2 = ramming focus into its near stop, 3 = taking zoom back to where the
@@ -687,6 +698,36 @@ static void focus_burst_unlock(void) {
 
 // ---- zoom-to-focus tracking (MsBoard.track_*), all under s_mu ----------------
 
+// The way WIDE drives the zoom count: away from a tele home stop, toward a wide one.
+static int zoom_wide_dir(void) { return s_lens.zoom_reversed ? -1 : +1; }
+
+// A zoom-out has ended and nothing else moves: start the bounce. Under s_mu.
+static bool bounce_start_locked(void) {
+    if (s_bounce || !s_zoom_last_wide) return false;
+    s_zoom_last_wide = false;
+    if (s_board.zoom_out_overshoot <= 0 || !s_zoom_homed || s_home_phase || s_zoom_dir ||
+        s_focus_dir)
+        return false;
+    s_bounce = 1;
+    s_bounce_left = s_board.zoom_out_overshoot;
+    s_bounce_taken = 0;
+    s_zoom_dir = zoom_wide_dir();
+    return true;
+}
+
+// A leg has run its count, or the wide leg met the wide end. Under s_mu.
+static void bounce_next_locked(void) {
+    if (s_bounce == 1 && s_bounce_taken > 0) {
+        s_bounce = 2;
+        s_bounce_left = s_bounce_taken;
+        s_zoom_dir = -zoom_wide_dir();
+    } else {
+        // A zoom-out that ended at the wide end has nothing to come back to.
+        s_bounce = 0;
+        s_zoom_dir = 0;
+    }
+}
+
 static bool track_on_locked(void) {
     return s_board.track_n > 0 && s_track_set && !s_home_phase && s_zoom_homed &&
            s_focus_homed;
@@ -903,6 +944,9 @@ static void *step_thread(void *arg) {
     (void)arg;
     pthread_mutex_lock(&s_mu);
     while (s_run) {
+        // Before anything else can report the zoom still, so the zoom-out and its bounce
+        // are one move to the core.
+        if (!s_zoom_dir && !s_focus_dir && bounce_start_locked()) continue;
         // Any move waits for the stream (streaming_locked) -- except a precise request already
         // aborted, which only has to be answered, so a caller blocked on it is let go.
         bool work = s_req_kind != 0 || s_focus_dir != 0 || s_zoom_dir != 0 ||
@@ -912,7 +956,9 @@ static void *step_thread(void *arg) {
         // A synchronous precise-move / home request (af3's focus search) takes priority and runs
         // right here on this thread, so the bus stays single-owner and emit() never blocks. s_mu
         // is released around each SPI burst; abort (set by any emit) stops it between bursts.
-        if (s_req_kind != 0) {
+        // A pass's step waits for a bounce, which ends within a few bursts: the pass
+        // measures the zoom where it comes to rest.
+        if (s_req_kind != 0 && !s_bounce) {
             if (zoom_still_locked()) continue;
             int kind = s_req_kind, dir = s_req_dir, want = s_req_n, moved = 0;
             // Do NOT clear s_req_abort here: the submitter (ms_focus_step/home) already cleared it,
@@ -995,6 +1041,13 @@ static void *step_thread(void *arg) {
             int left = dir > 0 ? target - *pos : *pos - target;
             if (left < step) step = left > 0 ? left : 0;
         }
+        if (is_zoom && s_bounce) {
+            if (step > s_bounce_left) step = s_bounce_left;
+            if (step == 0) {
+                bounce_next_locked();
+                continue;
+            }
+        }
         if (step == 0 && s_home_phase && *homed) {
             // A homing phase has reached its stop (or its target): the next one.
             if (s_home_phase == 1) {
@@ -1062,6 +1115,8 @@ static void *step_thread(void *arg) {
         if (!is_zoom && zoom_still_locked()) continue;   // focus took over
         if (is_zoom && focus_still_locked()) continue;   // zoom took over
         if (is_zoom) {
+            // Before the burst, so a verb that arrives during it has the last word.
+            s_zoom_last_wide = dir == zoom_wide_dir();
             bool begin = !s_told_zoom;
             if (begin) s_told_zoom = true;
             pthread_mutex_unlock(&s_mu);
@@ -1092,6 +1147,10 @@ static void *step_thread(void *arg) {
         pthread_mutex_lock(&s_mu);
         if (ok) {
             // Only this thread writes these, so the values are still current.
+            if (is_zoom && s_bounce) {
+                s_bounce_left -= step;
+                if (s_bounce == 1) s_bounce_taken += step;
+            }
             if (*homed) {
                 *pos += dir * step;   // ms_clamp_span kept it inside [0, max]
                 if (is_zoom) s_track_held = false;
@@ -1278,6 +1337,8 @@ static bool ms_open(void) {
     s_track_offset = 0;
     s_track_set = false;
     s_track_held = false;
+    s_bounce = 0;
+    s_zoom_last_wide = false;
     if (!s_board.wait_stream) s_streaming = true;   // the lens steps without the sensor
     int rec_zoom = -1, rec_focus = -1;
     s_state_broken = false;
@@ -1345,6 +1406,18 @@ static bool ms_emit(enum PtzVerb v, int speed) {
         // is done: answered "unavailable", for the seconds it takes.
         pthread_mutex_unlock(&s_mu);
         return v == PTZ_STOP;
+    }
+    if (s_bounce) {
+        // Any verb, a stop included, ends a bounce where it is. The count stays
+        // true; only the slack it was taking up is left as it was.
+        s_bounce = 0;
+        s_zoom_dir = 0;
+        s_zoom_last_wide = false;
+    }
+    if (v != PTZ_STOP && v != PTZ_WIDE) {
+        // A zoom-out followed by a focus or tele move is not bounced: the focus is
+        // the operator's to set from there, and a tele move ends approached from wide.
+        s_zoom_last_wide = false;
     }
     if (v == PTZ_STOP) {
         s_req_abort = 1;   // a manual/zoom command preempts any precise af3 move in flight

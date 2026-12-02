@@ -52,6 +52,9 @@ void fake_forget(void);   // the writes and pulses logged so far
 void fake_place(int ch, int pos);
 void fake_motor(int ch, int travel, bool invert);
 int fake_pos(int ch);
+// Gear slack of `units` on a channel: a turn the other way moves nothing until
+// that many units have turned. Starts as if the last turn was down.
+void fake_backlash(int ch, int units);
 int fake_lost(int ch);
 
 // Call `fn` from inside pulse number `n` (1 = the next), after it has moved the

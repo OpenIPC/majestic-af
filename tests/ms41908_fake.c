@@ -21,6 +21,9 @@ static int f_nwrites;
 static FakeBurst f_bursts[MAX_BURSTS];
 static int f_nbursts;
 static int f_pos[2], f_travel[2], f_lost[2];
+// Gear slack per channel, in units, and how much of it the motor has taken up
+// turning up (f_slack units: the last turn was up; 0: it was down).
+static int f_slack[2], f_taken[2];
 static bool f_invert[2];
 static int f_hook_at;
 static bool f_strobe_fails;
@@ -35,6 +38,7 @@ void fake_reset(void) {
     f_hook = NULL;
     f_hook_at = 0;
     f_strobe_fails = false;
+    f_slack[0] = f_slack[1] = f_taken[0] = f_taken[1] = 0;
     pthread_mutex_unlock(&f_mu);
 }
 
@@ -83,12 +87,16 @@ static bool fk_strobe(void) {
         int units = v & 0xff;
         if (!(v & 0x0400) || !units) continue;
         int dir = (!!(v & 0x0100) != f_invert[ch]) ? 1 : -1;
-        int moved = units;
+        // A turn the other way first takes up the slack, moving nothing.
+        int eat = dir > 0 ? f_slack[ch] - f_taken[ch] : f_taken[ch];
+        if (eat > units) eat = units;
+        f_taken[ch] += dir * eat;
+        int moved = units - eat;
         if (f_travel[ch]) {
             int room = dir > 0 ? f_travel[ch] - f_pos[ch] : f_pos[ch];
             if (room < 0) room = 0;
             if (moved > room) moved = room;
-            f_lost[ch] += units - moved;
+            f_lost[ch] += units - eat - moved;
         }
         f_pos[ch] += dir * moved;
         b.units[ch] = units;
@@ -176,6 +184,13 @@ void fake_place(int ch, int pos) {
     pthread_mutex_lock(&f_mu);
     f_pos[ch] = pos;
     f_lost[ch] = 0;
+    pthread_mutex_unlock(&f_mu);
+}
+
+void fake_backlash(int ch, int units) {
+    pthread_mutex_lock(&f_mu);
+    f_slack[ch] = units;
+    f_taken[ch] = 0;
     pthread_mutex_unlock(&f_mu);
 }
 
