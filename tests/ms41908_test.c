@@ -259,15 +259,26 @@ static const char *BOARD =
     "autofocus=0\n"
     "track=0:300,522:500,1044:900\n";
 
+// The board file, leaving the lens record alone.
+static void write_conf(const char *text) {
+    FILE *f = fopen(MS_CONF_PATH, "w");
+    fputs(text, f);
+    fclose(f);
+}
+
 static void write_board(const char *text) {
     unlink(MS_LENS_STATE);
     if (!text) {
         unlink(MS_CONF_PATH);
         return;
     }
-    FILE *f = fopen(MS_CONF_PATH, "w");
-    fputs(text, f);
-    fclose(f);
+    write_conf(text);
+}
+
+static void log_clear(void) {
+    pthread_mutex_lock(&t_mu);
+    logbuf[0] = 0;
+    pthread_mutex_unlock(&t_mu);
 }
 
 static void setup(void *arg) {
@@ -483,6 +494,33 @@ TEST failed_pulse_is_not_counted(void) {
     PASS();
 }
 
+// Positions count in steps of the gear from the stop the direction bit sends
+// homing to: a record made with another gear or another bit is of positions this
+// lens does not have. Calling the other end tele moves no stop.
+static bool reopens_homing(const char *change) {
+    char text[1024];
+    open_board();
+    if (!ACT.open()) return false;
+    wait_idle();
+    ACT.close();
+    snprintf(text, sizeof text, "%s%s", BOARD, change);
+    write_conf(text);
+    log_clear();
+    if (!ACT.open()) return false;
+    bool homing = logged("homing the lens") && !logged("no homing");
+    ACT.close();
+    return homing;
+}
+
+TEST rewired_lens_homes_again(void) {
+    ASSERT(reopens_homing("focus_units=10\n"));
+    ASSERT(reopens_homing("zoom_units=8\n"));
+    ASSERT(reopens_homing("zoom_reverse=0\n"));
+    ASSERT(reopens_homing("focus_reverse=1\n"));
+    ASSERT_FALSE(reopens_homing("zoom_home=tele\n"));
+    PASS();
+}
+
 TEST board_needs_its_bus(void) {
     open_board();
     fake_device_present(false);
@@ -502,5 +540,6 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(reopened_lens_stays_where_it_was);
     RUN_TEST(full_track_table_loads);
     RUN_TEST(failed_pulse_is_not_counted);
+    RUN_TEST(rewired_lens_homes_again);
     RUN_TEST(board_needs_its_bus);
 }

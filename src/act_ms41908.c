@@ -790,7 +790,7 @@ static int s_state_zoom = -1, s_state_focus = -1;
 
 static bool lens_state_write(int zoom, int focus, bool rest) {
     char line[96], tmp[sizeof MS_LENS_STATE + 8];
-    ms_lens_state_format(line, sizeof line, zoom, focus, &s_lens, s_swap, rest);
+    ms_lens_state_format(line, sizeof line, zoom, focus, &s_lens, &s_board, s_swap, rest);
     snprintf(tmp, sizeof tmp, "%s.tmp", MS_LENS_STATE);
     FILE *f = fopen(tmp, "w");
     bool ok = f && fputs(line, f) >= 0;
@@ -809,7 +809,7 @@ static bool lens_state_read(int *zoom, int *focus) {
     if (!f) return false;
     bool got = fgets(line, sizeof line, f) != NULL;
     fclose(f);
-    return got && ms_lens_state_parse(line, &s_lens, s_swap, zoom, focus);
+    return got && ms_lens_state_parse(line, &s_lens, &s_board, s_swap, zoom, focus);
 }
 
 // The record's half of a move starting: "moving", once per run of bursts. Called with

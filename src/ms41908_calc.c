@@ -81,19 +81,30 @@ unsigned ms_oscin_from_rotation(int intct, int psum, long rot_us) {
 }
 
 void ms_lens_state_format(char *buf, size_t n, int zoom, int focus, const MsLens *l,
-                          bool swap, bool rest) {
-    snprintf(buf, n, "%d %d %d %d %d %s\n", zoom, focus, l->zoom_max, l->focus_max,
-             swap ? 1 : 0, rest ? "rest" : "moving");
+                          const MsBoard *b, bool swap, bool rest) {
+    snprintf(buf, n, "%d %d %d %d %d %s %d %d %d %d\n", zoom, focus, l->zoom_max,
+             l->focus_max, swap ? 1 : 0, rest ? "rest" : "moving", b->units[MS_ZOOM],
+             b->units[MS_FOCUS], b->reverse[MS_ZOOM] ? 1 : 0, b->reverse[MS_FOCUS] ? 1 : 0);
 }
 
-bool ms_lens_state_parse(const char *line, const MsLens *l, bool swap, int *zoom,
-                         int *focus) {
-    int z, f, zmax, fmax, sw;
+bool ms_lens_state_parse(const char *line, const MsLens *l, const MsBoard *b, bool swap,
+                         int *zoom, int *focus) {
+    int z, f, zmax, fmax, sw, zu, fu, zrev, frev;
     char what[8];
-    if (!line || sscanf(line, "%d %d %d %d %d %7s", &z, &f, &zmax, &fmax, &sw, what) != 6)
+    if (!line) return false;
+    int got = sscanf(line, "%d %d %d %d %d %7s %d %d %d %d", &z, &f, &zmax, &fmax, &sw,
+                     what, &zu, &fu, &zrev, &frev);
+    if (got == 6) {
+        // Every build before the board file: 4 units a step, the direction bits as wired.
+        zu = fu = 4;
+        zrev = frev = 0;
+    } else if (got != 10) {
         return false;
+    }
     if (strcmp(what, "rest") != 0) return false;
     if (zmax != l->zoom_max || fmax != l->focus_max || (sw != 0) != swap) return false;
+    if (zu != b->units[MS_ZOOM] || fu != b->units[MS_FOCUS]) return false;
+    if ((zrev != 0) != b->reverse[MS_ZOOM] || (frev != 0) != b->reverse[MS_FOCUS]) return false;
     if (z < 0 || z > zmax || f < 0 || f > fmax) return false;
     *zoom = z;
     *focus = f;

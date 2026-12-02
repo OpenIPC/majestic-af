@@ -120,22 +120,56 @@ TEST oscin_from_rotation_round_trips(void) {
 // The lens record: only a lens at rest, of this travel and wiring, inside it, is trusted.
 TEST lens_state_round_trips_and_trusts_only_rest(void) {
     MsLens l = {3320, 3000, 20.0f, false};
+    MsBoard b;
+    ms_board_defaults(&b);
     char buf[96];
     int z = -1, f = -1;
-    ms_lens_state_format(buf, sizeof buf, 3079, 375, &l, false, true);
-    ASSERT_STR_EQ("3079 375 3320 3000 0 rest\n", buf);
-    ASSERT(ms_lens_state_parse(buf, &l, false, &z, &f));
+    ms_lens_state_format(buf, sizeof buf, 3079, 375, &l, &b, false, true);
+    ASSERT_STR_EQ("3079 375 3320 3000 0 rest 4 4 0 0\n", buf);
+    ASSERT(ms_lens_state_parse(buf, &l, &b, false, &z, &f));
     ASSERT_EQ(3079, z);
     ASSERT_EQ(375, f);
-    ms_lens_state_format(buf, sizeof buf, 3079, 375, &l, false, false);
-    ASSERT_FALSE(ms_lens_state_parse(buf, &l, false, &z, &f));           // mid-move
-    ASSERT_FALSE(ms_lens_state_parse("3079 375 3320 3000 0 rest", &l, true, &z, &f));  // rewired
+    ms_lens_state_format(buf, sizeof buf, 3079, 375, &l, &b, false, false);
+    ASSERT_FALSE(ms_lens_state_parse(buf, &l, &b, false, &z, &f));           // mid-move
+    // Rewired.
+    ASSERT_FALSE(ms_lens_state_parse("3079 375 3320 3000 0 rest", &l, &b, true, &z, &f));
     MsLens other = {3320, 1280, 20.0f, false};
-    ASSERT_FALSE(ms_lens_state_parse("3079 375 3320 3000 0 rest", &other, false, &z, &f));
-    ASSERT_FALSE(ms_lens_state_parse("3079 3001 3320 3000 0 rest", &l, false, &z, &f));
-    ASSERT_FALSE(ms_lens_state_parse("-1 375 3320 3000 0 rest", &l, false, &z, &f));
-    ASSERT_FALSE(ms_lens_state_parse("garbage", &l, false, &z, &f));
-    ASSERT_FALSE(ms_lens_state_parse(NULL, &l, false, &z, &f));
+    ASSERT_FALSE(ms_lens_state_parse("3079 375 3320 3000 0 rest", &other, &b, false, &z, &f));
+    ASSERT_FALSE(ms_lens_state_parse("3079 3001 3320 3000 0 rest", &l, &b, false, &z, &f));
+    ASSERT_FALSE(ms_lens_state_parse("-1 375 3320 3000 0 rest", &l, &b, false, &z, &f));
+    ASSERT_FALSE(ms_lens_state_parse("garbage", &l, &b, false, &z, &f));
+    ASSERT_FALSE(ms_lens_state_parse(NULL, &l, &b, false, &z, &f));
+    PASS();
+}
+
+// A record of the six fields every earlier build wrote stands for the wiring those
+// builds drove; any other gear or direction bit makes the record another lens's,
+// whichever format it is in. Which end is called tele or near is not in it: homing
+// finds the same stop either way.
+TEST lens_state_checks_the_gear_and_direction_bits(void) {
+    MsLens l = {3320, 3000, 20.0f, false};
+    MsBoard b;
+    ms_board_defaults(&b);
+    int z = -1, f = -1;
+    const char *old = "3079 375 3320 3000 0 rest";
+    ASSERT(ms_lens_state_parse(old, &l, &b, false, &z, &f));
+    MsLens lr = l;
+    lr.zoom_reversed = lr.focus_reversed = true;
+    ASSERT(ms_lens_state_parse(old, &lr, &b, false, &z, &f));
+    MsBoard bu = b, br = b;
+    bu.units[MS_FOCUS] = 20;
+    br.reverse[MS_ZOOM] = true;
+    ASSERT_FALSE(ms_lens_state_parse(old, &l, &bu, false, &z, &f));
+    ASSERT_FALSE(ms_lens_state_parse(old, &l, &br, false, &z, &f));
+    char buf[96];
+    ms_lens_state_format(buf, sizeof buf, 3079, 375, &l, &bu, false, true);
+    ASSERT_STR_EQ("3079 375 3320 3000 0 rest 4 20 0 0\n", buf);
+    ASSERT(ms_lens_state_parse(buf, &l, &bu, false, &z, &f));
+    ASSERT_FALSE(ms_lens_state_parse(buf, &l, &b, false, &z, &f));
+    ms_lens_state_format(buf, sizeof buf, 3079, 375, &l, &br, false, true);
+    ASSERT(ms_lens_state_parse(buf, &l, &br, false, &z, &f));
+    ASSERT_FALSE(ms_lens_state_parse(buf, &l, &b, false, &z, &f));
+    ASSERT_FALSE(ms_lens_state_parse("3079 375 3320 3000 0 rest 4 4", &l, &b, false, &z, &f));
     PASS();
 }
 
@@ -223,6 +257,7 @@ SUITE(actuator_suite) {
     RUN_TEST(burst_intct_fills_the_period);
     RUN_TEST(oscin_from_rotation_round_trips);
     RUN_TEST(lens_state_round_trips_and_trusts_only_rest);
+    RUN_TEST(lens_state_checks_the_gear_and_direction_bits);
     RUN_TEST(zoom_mag_endpoints_and_monotonic);
     RUN_TEST(mechanics_are_derived_from_the_cadence);
 }
