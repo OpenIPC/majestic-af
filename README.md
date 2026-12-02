@@ -207,9 +207,10 @@ at the end of every move (`ms41908: zoom at N of M ...`), which is how a lens's
 travel is measured on the camera.
 
 A board other than the Hi3516A one describes itself in `/etc/ms41908.conf`, one
-`key=value` per line. Without the file nothing changes. A figure in the file takes
-precedence over the `ptz.lens*` setting for it, and those settings still supply
-anything the file leaves out.
+`key=value` per line, each at most 1022 characters. Without the file nothing changes.
+A figure in the file takes precedence over the `ptz.lens*` setting for it, and those
+settings still supply anything the file leaves out. The WebUI still shows such a
+setting, so the log says at every open which ones the file overrides, with both values.
 
 | Key | Default | |
 |---|---|---|
@@ -233,6 +234,13 @@ between its points, flat past its ends), on the same VD_FZ pulses as the zoom. A
 focus move by hand or by an autofocus pass sets how far off the curve focus sits, and
 later zooms keep that distance. After homing with no saved focus, focus goes onto the
 curve.
+
+Focus moves on the zoom's own pulses, up to one burst of focus steps for each burst
+of zoom steps. Where the curve is steeper than that, focus falls behind while the zoom
+moves and catches up after it stops; on the steep part of a curve the catching up can
+take a few seconds. With `focus_units=20` a focus burst is 12 steps and a zoom burst
+with `zoom_units=16` is 15, so any stretch of the curve that moves focus more than 12
+steps for 15 of zoom lags. A focus command preempts the catching up.
 
 This example is an NT98566 camera with an AN41908 on SPI 1, VD_FZ on GPIO 227 and no
 done signal. The travels, the magnification and the table were measured on its lens,

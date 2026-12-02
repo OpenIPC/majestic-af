@@ -164,6 +164,8 @@ enum { MS_ZOOM = 0, MS_FOCUS = 1, MS_AXES = 2 };
 #define MS_PSUM_MAX 255
 // The points a tracking table may have.
 #define MS_TRACK_MAX 32
+// The longest line the board file may have, its newline not counted.
+#define MS_LINE_MAX 1022
 
 typedef struct MsBoard {
     char spidev[64];

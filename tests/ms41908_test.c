@@ -46,15 +46,22 @@ bool sdk_get_focus_value(unsigned *fv) {
     return t_fv_reads;
 }
 
+// The ptz.lens* settings the WebUI shows; 0 and false are what an unset one reads.
+static int t_lens_zoom_steps, t_lens_focus_steps;
+static bool t_lens_home;
+
 int config_get_int(const char *path, const char *key) {
-    (void)path, (void)key;
+    (void)path;
+    if (!strcmp(key, "lensZoomSteps")) return t_lens_zoom_steps;
+    if (!strcmp(key, "lensFocusSteps")) return t_lens_focus_steps;
     return 0;
 }
 
 bool config_get_boolean(const char *path, const char *key) {
-    (void)path, (void)key;
-    return false;
+    (void)path;
+    return !strcmp(key, "lensHome") && t_lens_home;
 }
+
 
 const char *config_get_string(const char *path, const char *key) {
     (void)path, (void)key;
@@ -283,6 +290,8 @@ static void log_clear(void) {
 
 static void setup(void *arg) {
     (void)arg;
+    t_lens_zoom_steps = t_lens_focus_steps = 0;
+    t_lens_home = false;
     fake_reset();
     fake_device_present(true);
     ms41908_set_io(&fake_io);
@@ -584,6 +593,39 @@ TEST saved_focus_at_zero_is_kept(void) {
     PASS();
 }
 
+// The board file decides figures the WebUI still shows. Each one it overrides
+// with another value is said, with both values.
+TEST board_overrides_are_said(void) {
+    open_board();
+    t_lens_zoom_steps = 2610;
+    t_lens_focus_steps = 1550;   // what the file says too: nothing to tell
+    t_lens_home = false;
+    ASSERT(ACT.open());
+    ASSERT(logged("sets zoom_travel=1044, so ptz.lensZoomSteps (2610) is not used"));
+    ASSERT_FALSE(logged("ptz.lensFocusSteps"));
+    ASSERT(logged("sets home=1, so ptz.lensHome (false) is not used"));
+    ASSERT_FALSE(logged("ptz.lensZoomMax"));   // unset
+    PASS();
+}
+
+// A line of MS_LINE_MAX characters is read; one character more is not.
+TEST the_longest_line(void) {
+    char text[2048];
+    for (int extra = 0; extra < 2; extra++) {
+        size_t at = (size_t)snprintf(text, sizeof text, "%s# ", BOARD);
+        for (int i = 2; i < MS_LINE_MAX + extra; i++) text[at++] = 'x';
+        snprintf(text + at, sizeof text - at, "\nzoom_units=8\n");
+        open_board();
+        write_board(text);
+        log_clear();
+        ASSERT(ACT.open());
+        ASSERT_EQ(extra != 0, logged("longer than 1022 characters"));
+        ASSERT_FALSE(logged("ignoring 'x"));   // never read as pieces
+        ACT.close();
+    }
+    PASS();
+}
+
 TEST board_needs_its_bus(void) {
     open_board();
     fake_device_present(false);
@@ -608,4 +650,6 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(held_focus_at_its_stop_is_not_tracked);
     RUN_TEST(saved_focus_at_zero_is_kept);
     RUN_TEST(board_needs_its_bus);
+    RUN_TEST(board_overrides_are_said);
+    RUN_TEST(the_longest_line);
 }

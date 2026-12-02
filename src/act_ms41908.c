@@ -1135,10 +1135,59 @@ static int lens_int(const char *key, int lo, int hi, int def) {
     return v >= lo && v <= hi ? v : def;
 }
 
+// The WebUI still shows a ptz.lens* setting the board file decides. Said at every
+// open for each one whose value the file overrides, so an owner who changes the
+// setting and sees nothing happen can find out why.
+static void board_overrides(const char *setting, const char *key, const char *board,
+                            const char *ignored) {
+    log_i("ms41908: %s sets %s=%s, so ptz.%s (%s) is not used", MS_CONF_PATH, key, board,
+          setting, ignored);
+}
+
+static void board_overrides_int(const char *setting, const char *key, int board, int lo,
+                                int hi) {
+    int v = config_get_int("ptz", setting);
+    if (v < lo || v > hi || v == board) return;   // unset, or the same
+    char b[16], s[16];
+    snprintf(b, sizeof b, "%d", board);
+    snprintf(s, sizeof s, "%d", v);
+    board_overrides(setting, key, b, s);
+}
+
+static void board_overrides_bool(const char *setting, const char *key, const char *board_val,
+                                 bool board) {
+    bool v = config_get_boolean("ptz", setting);
+    if (v != board) board_overrides(setting, key, board_val, v ? "true" : "false");
+}
+
+static void ms_board_overrides(const MsBoard *b) {
+    if (b->travel[MS_ZOOM] > 0)
+        board_overrides_int("lensZoomSteps", "zoom_travel", b->travel[MS_ZOOM], 200, 20000);
+    if (b->travel[MS_FOCUS] > 0)
+        board_overrides_int("lensFocusSteps", "focus_travel", b->travel[MS_FOCUS], 200, 20000);
+    if (b->zoom_mag > 0) {
+        int v = config_get_int("ptz", "lensZoomMax");
+        if (v >= 2 && v <= 60 && (float)v != b->zoom_mag) {
+            char m[16], s[16];
+            snprintf(m, sizeof m, "%.2f", b->zoom_mag);
+            snprintf(s, sizeof s, "%d", v);
+            board_overrides("lensZoomMax", "zoom_mag", m, s);
+        }
+    }
+    if (b->zoom_home_wide >= 0)
+        board_overrides_bool("lensZoomReversed", "zoom_home",
+                             b->zoom_home_wide ? "wide" : "tele", b->zoom_home_wide != 0);
+    if (b->swap >= 0)
+        board_overrides_bool("lensSwap", "swap", b->swap ? "1" : "0", b->swap != 0);
+    if (b->home >= 0)
+        board_overrides_bool("lensHome", "home", b->home ? "1" : "0", b->home != 0);
+}
+
 // A figure the board file gives is the board's; ptz.lens* say the rest.
 static void ms_lens_from_config(void) {
     MsLens l = MS_LENS_DEFAULT;
     const MsBoard *b = &s_board;
+    ms_board_overrides(b);
     l.zoom_max = b->travel[MS_ZOOM] > 0 ? b->travel[MS_ZOOM]
                                         : lens_int("lensZoomSteps", 200, 20000, l.zoom_max);
     l.focus_max = b->travel[MS_FOCUS] > 0 ? b->travel[MS_FOCUS]
@@ -1162,8 +1211,9 @@ static void ms_board_load(void) {
     ms_board_defaults(&s_board);
     FILE *f = fopen(MS_CONF_PATH, "r");
     if (!f) return;
-    // Room for a track table of MS_TRACK_MAX points of the widest figures, spaced out.
-    char line[1024];
+    // Room for a track table of MS_TRACK_MAX points of the widest figures, spaced out:
+    // MS_LINE_MAX characters, the newline and the terminator.
+    char line[MS_LINE_MAX + 2];
     int n = 0;
     while (fgets(line, sizeof line, f)) {
         n++;
@@ -1172,7 +1222,8 @@ static void ms_board_load(void) {
             // Longer than the buffer: the rest of it would read as lines of their own.
             int c;
             while ((c = fgetc(f)) != EOF && c != '\n') {}
-            log_w("ms41908: %s:%d: ignoring a line too long to be one", MS_CONF_PATH, n);
+            log_w("ms41908: %s:%d: ignoring a line longer than %d characters", MS_CONF_PATH, n,
+                  MS_LINE_MAX);
             continue;
         }
         line[len] = 0;
