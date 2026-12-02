@@ -139,10 +139,22 @@ if(NOT CMAKE_CROSSCOMPILING)
         tests/ms32006_main.c tests/ms32006_test.c tests/ms32006_fake.c
         src/act_ms32006.c src/ms32006_calc.c src/proto.c)
     target_include_directories(ms32006_test PRIVATE include tests)
+    # The position and preset files go on tmpfs where there is one. The
+    # stepping thread fsyncs them, and on a CI runner's disk an fsync outlasts
+    # the stillness the tests take for "the head has stopped", so whatever the
+    # thread does after the write (the coil pulse after a calibration) landed
+    # after the test had already looked. Named after the build directory, so two
+    # builds on one machine keep apart.
+    set(MS6_STATE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+    if(EXISTS /dev/shm)
+        string(MD5 _ms6_tag "${CMAKE_CURRENT_BINARY_DIR}")
+        set(MS6_STATE_DIR "/dev/shm/ms32006-${_ms6_tag}")
+        file(MAKE_DIRECTORY "${MS6_STATE_DIR}")
+    endif()
     target_compile_definitions(ms32006_test PRIVATE FILE_BASENAME="ms32006"
         MS6_CONF_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-ms32006.conf"
-        MS6_POS_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-ms32006.pos"
-        MS6_PRESET_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-ms32006.presets")
+        MS6_POS_PATH="${MS6_STATE_DIR}/test-ms32006.pos"
+        MS6_PRESET_PATH="${MS6_STATE_DIR}/test-ms32006.presets")
     target_link_libraries(ms32006_test PRIVATE pthread)
     add_test(NAME ms32006 COMMAND ms32006_test)
 
