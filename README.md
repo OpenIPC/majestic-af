@@ -89,7 +89,8 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   latched this chip. No command calibrates it again: a restart of majestic with no saved
   position does. Where a travel is known the head has presets: a preset stores the
   counted position, in `/etc/ms32006.presets` (or `preset_file`), and a go-to drives
-  pan and then tilt back to it. A go-to of the whole pan travel takes longer than
+  pan and then tilt back to it. Preset 1 is home: calibration ends there, and until an
+  operator stores it, home is the middle of the travel. A go-to of the whole pan travel takes longer than
   `ptz.presetMs`; the head goes on to the preset and reports its own motion.
   `day` and `night` pulse the filter coil for 300 ms with the motor
   idle, between two segments of a move in progress, which then goes on. majestic's

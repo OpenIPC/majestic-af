@@ -31,8 +31,11 @@
 #ifndef MS6_PRESET_PATH
 #define MS6_PRESET_PATH "/etc/ms32006.presets"
 #endif
-// Presets 1..MS6_PRESETS, the range of Pelco-D's.
+// Presets 1..MS6_PRESETS, the range of Pelco-D's. Preset 1 is home: where
+// calibration leaves the head, and the middle of the travel until an operator
+// stores it.
 #define MS6_PRESETS 255
+#define MS6_HOME_PRESET 1
 
 enum { MS6_PAN = 0, MS6_TILT = 1, MS6_AXES = 2 };
 

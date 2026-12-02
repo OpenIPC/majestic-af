@@ -573,12 +573,23 @@ static bool seek(int axis, int dir, int steps, int hz) {
     return true;
 }
 
+// Where preset n puts `axis`, or -1 where it does not. Home, while it is not
+// stored, is the middle of the travel.
+static int preset_target(int n, int axis) {
+    int p = s_preset[n][axis];
+    if (p < 0 && n == MS6_HOME_PRESET && limited(axis)) {
+        bool stored = s_preset[n][MS6_PAN] >= 0 || s_preset[n][MS6_TILT] >= 0;
+        p = stored ? -1 : s_cfg.travel[axis] / 2;
+    }
+    return p;
+}
+
 // Drive each axis in `which` into its stop at 0 (left, and down: tilt seeks
-// the bottom stop, the way gravity helps it), then to the middle of its
-// travel. The seek is one bounded run of the travel and an eighth more at the
-// calibration rate, so the stop is met once and not ground into. Called without
-// s_mu; marks each axis known as it is centred, and every axis it did not
-// finish lost.
+// the bottom stop, the way gravity helps it), then to home (preset_target).
+// The seek is one bounded run of the travel and an eighth more at the
+// calibration rate, so the stop is met once and not ground into. Called
+// without s_mu; marks each axis known as it reaches home, and every axis it
+// did not finish lost.
 static void calibrate(const bool which[MS6_AXES]) {
     log_i("ms32006: calibrating%s%s", which[MS6_PAN] ? " pan" : "", which[MS6_TILT] ? " tilt" : "");
     bool ok = true;
@@ -591,10 +602,14 @@ static void calibrate(const bool which[MS6_AXES]) {
         if (!which[a]) {
             continue;
         }
-        ok = seek(a, 1, s_cfg.travel[a] / 2, s_cfg.speed[a]);
+        pthread_mutex_lock(&s_mu);
+        int to = preset_target(MS6_HOME_PRESET, a);
+        pthread_mutex_unlock(&s_mu);
+        to = to >= 0 ? to : s_cfg.travel[a] / 2;
+        ok = seek(a, 1, to, s_cfg.speed[a]);
         if (ok) {
             pthread_mutex_lock(&s_mu);
-            s_pos[a] = s_cfg.travel[a] / 2;
+            s_pos[a] = to;
             s_known[a] = true;
             pthread_mutex_unlock(&s_mu);
         }
@@ -610,7 +625,7 @@ static void calibrate(const bool which[MS6_AXES]) {
     }
     save_pos();   // an axis kept from the last run stays known whatever the seek did
     if (ok) {
-        log_i("ms32006: calibrated, centred at %d/%d", s_pos[MS6_PAN], s_pos[MS6_TILT]);
+        log_i("ms32006: calibrated, at %d/%d", s_pos[MS6_PAN], s_pos[MS6_TILT]);
     }
     pthread_mutex_unlock(&s_mu);
 }
@@ -621,11 +636,12 @@ static bool arm_locked(enum PtzVerb v, int speed, int steps);
 // s_mu, on the stepping thread, with no segment on the chip.
 static void goto_locked(void) {
     static const enum PtzVerb toward[MS6_AXES][2] = {{PTZ_LEFT, PTZ_RIGHT}, {PTZ_DOWN, PTZ_UP}};
-    const int *p = s_preset[s_goto];
+    int n = s_goto;
     s_goto = 0;
     for (int a = 0; a < MS6_AXES; a++) {
-        if (p[a] >= 0 && s_known[a] && !s_lost[a] && p[a] != s_pos[a]) {
-            int d = p[a] - s_pos[a];
+        int to = preset_target(n, a);
+        if (to >= 0 && s_known[a] && !s_lost[a] && to != s_pos[a]) {
+            int d = to - s_pos[a];
             arm_locked(toward[a][d > 0], 0, d > 0 ? d : -d);
         }
     }
@@ -1000,7 +1016,7 @@ static bool ms6_preset(enum PtzPresetOp op, int n) {
         }
     } else if (op == PTZ_PRESET_GO && usable_locked()) {
         for (int a = 0; a < MS6_AXES; a++) {
-            any = any || (p[a] >= 0 && s_known[a] && !s_lost[a]);
+            any = any || (preset_target(n, a) >= 0 && s_known[a] && !s_lost[a]);
         }
         ok = any;
         if (ok) {

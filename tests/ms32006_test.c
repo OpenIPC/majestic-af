@@ -709,7 +709,7 @@ TEST presets_set_go_and_clear(void) {
     fake_stops(7360, 1240);
     ASSERT(open_idle());
     ASSERT(ACT.has_presets());
-    ASSERT_FALSE(ACT.preset(PTZ_PRESET_GO, 1));   // not set yet
+    ASSERT_FALSE(ACT.preset(PTZ_PRESET_GO, 3));   // not set yet
     ASSERT(ACT.preset(PTZ_PRESET_SET, 1));
     char text[256];
     ASSERT(read_text(MS6_PRESET_PATH, text, sizeof text));
@@ -754,6 +754,39 @@ TEST a_go_to_during_a_segment_lands_on_the_preset(void) {
         ASSERT_EQ(3680, fake_head(MS6_PAN));
         ASSERT_EQ(620, fake_head(MS6_TILT));
     }
+    PASS();
+}
+
+// Home is preset 1. Until it is stored, calibration and a go-to home take the
+// head to the middle of the travel; once stored, to where it was stored.
+TEST home_is_the_middle_until_preset_1_is_stored(void) {
+    setup(TRAVEL "calibrate=1\n", NULL);
+    fake_place(5000, 900);
+    fake_stops(7360, 1240);
+    ASSERT(open_idle());
+    ASSERT_EQ(3680, fake_head(MS6_PAN));
+    ASSERT_EQ(620, fake_head(MS6_TILT));
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 1000, 0));
+    wait_idle();
+    ASSERT(ACT.preset(PTZ_PRESET_GO, 1));
+    wait_idle();
+    ASSERT_EQ(3680, fake_head(MS6_PAN));
+    ASSERT_EQ(620, fake_head(MS6_TILT));
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 500, 0));
+    ASSERT(ACT.move_steps(PTZ_DOWN, 300, 0));
+    wait_idle();
+    ASSERT(ACT.preset(PTZ_PRESET_SET, 1));
+    ACT.close();
+    write_file(MS6_POS_PATH, NULL);   // nothing saved: the next open calibrates
+    fake_place(1000, 100);
+    ASSERT(open_idle());
+    ASSERT_EQ(4180, fake_head(MS6_PAN));
+    ASSERT_EQ(320, fake_head(MS6_TILT));
+    ASSERT(ACT.preset(PTZ_PRESET_CLEAR, 1));
+    ASSERT(ACT.preset(PTZ_PRESET_GO, 1));
+    wait_idle();
+    ASSERT_EQ(3680, fake_head(MS6_PAN));
+    ASSERT_EQ(620, fake_head(MS6_TILT));
     PASS();
 }
 
@@ -977,6 +1010,7 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(calibrating_only_what_was_not_saved);
     RUN_TEST(presets_set_go_and_clear);
     RUN_TEST(a_go_to_during_a_segment_lands_on_the_preset);
+    RUN_TEST(home_is_the_middle_until_preset_1_is_stored);
     RUN_TEST(no_presets_without_a_travel);
     RUN_TEST(day_and_night_pulse_the_coil);
     RUN_TEST(a_pulse_waits_for_the_motor);
