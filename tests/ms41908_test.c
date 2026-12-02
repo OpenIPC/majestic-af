@@ -444,6 +444,29 @@ TEST reopened_lens_stays_where_it_was(void) {
     PASS();
 }
 
+// A table of all the points it may have is one line longer than most.
+TEST full_track_table_loads(void) {
+    char text[2048];
+    size_t at = (size_t)snprintf(text, sizeof text, "%s", BOARD);
+    at += (size_t)snprintf(text + at, sizeof text - at, "track=");
+    for (int i = 0; i < MS_TRACK_MAX; i++)
+        at += (size_t)snprintf(text + at, sizeof text - at, "%s%d:%d", i ? ", " : "",
+                               i * 33, 300 + i * 20);
+    snprintf(text + at, sizeof text - at, "\n");
+    open_board();
+    write_board(text);
+    ASSERT(ACT.open());
+    wait_idle();
+    ASSERT_FALSE(logged("ignoring"));
+    ASSERT_EQ(300, ACT.focus_pos());
+    // TELE to the far stop: focus on the last point of the table.
+    ASSERT(ACT.emit(PTZ_TELE, 0));
+    wait_idle();
+    ASSERT_EQ(1044 * 16, fake_pos(0));
+    ASSERT_EQ(300 + 31 * 20, ACT.focus_pos());
+    PASS();
+}
+
 // A pulse the GPIO did not give moved nothing, so the count stays where the lens is.
 TEST failed_pulse_is_not_counted(void) {
     open_board();
@@ -477,6 +500,7 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(zoom_carries_focus_along_the_curve);
     RUN_TEST(manual_focus_is_kept_through_a_zoom_and_stops_hold);
     RUN_TEST(reopened_lens_stays_where_it_was);
+    RUN_TEST(full_track_table_loads);
     RUN_TEST(failed_pulse_is_not_counted);
     RUN_TEST(board_needs_its_bus);
 }

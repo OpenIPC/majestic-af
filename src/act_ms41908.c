@@ -1146,11 +1146,20 @@ static void ms_board_load(void) {
     ms_board_defaults(&s_board);
     FILE *f = fopen(MS_CONF_PATH, "r");
     if (!f) return;
-    char line[256];
+    // Room for a track table of MS_TRACK_MAX points of the widest figures, spaced out.
+    char line[1024];
     int n = 0;
     while (fgets(line, sizeof line, f)) {
         n++;
-        line[strcspn(line, "\r\n")] = 0;
+        size_t len = strcspn(line, "\r\n");
+        if (!line[len] && !feof(f)) {
+            // Longer than the buffer: the rest of it would read as lines of their own.
+            int c;
+            while ((c = fgetc(f)) != EOF && c != '\n') {}
+            log_w("ms41908: %s:%d: ignoring a line too long to be one", MS_CONF_PATH, n);
+            continue;
+        }
+        line[len] = 0;
         if (!ms_board_line(&s_board, line))
             log_w("ms41908: %s:%d: ignoring '%s'", MS_CONF_PATH, n, line);
     }
