@@ -149,6 +149,11 @@ static const MsIo *s_test_io = NULL;
 // Until one is known (s_track_set) nothing tracks.
 static int s_track_offset = 0;
 static bool s_track_set = false;
+// Focus was put where it is by something other than tracking, and the zoom has not
+// moved since, so tracking leaves it there. Otherwise the clamp in
+// track_target_locked takes a focus just homed onto its stop out to stop_clear,
+// between the steps of the pass that homed it.
+static bool s_track_held = false;
 // Homing at open (ptz.lensHome), for a lens whose photo-interrupters read nothing
 // useful, so that no position is ever a guess: 1 = ramming zoom into its home
 // stop, 2 = ramming focus into its near stop, 3 = taking zoom back to where the
@@ -701,11 +706,13 @@ static void track_note_locked(void) {
     if (s_board.track_n > 0 && s_zoom_homed && s_focus_homed && !s_home_phase) {
         s_track_offset = s_focus_pos - ms_track_focus(&s_board, s_zoom_pos);
         s_track_set = true;
+        s_track_held = true;
     }
 }
 
 static bool track_pending_locked(void) {
-    return track_on_locked() && track_target_locked(s_zoom_pos) != s_focus_pos;
+    return track_on_locked() && !s_track_held &&
+           track_target_locked(s_zoom_pos) != s_focus_pos;
 }
 
 // The focus burst toward the curve one zoom burst of `zstep` toward `zdir` asks
@@ -1017,6 +1024,7 @@ static void *step_thread(void *arg) {
                 } else {
                     s_track_offset = 0;
                     s_track_set = true;
+                    s_track_held = false;
                 }
                 log_i("ms41908: homed, zoom at %d of %d, focus at %d of %d", s_zoom_pos,
                       s_lens.zoom_max, s_focus_pos, s_lens.focus_max);
@@ -1079,6 +1087,7 @@ static void *step_thread(void *arg) {
             // Only this thread writes these, so the values are still current.
             if (*homed) {
                 *pos += dir * step;   // ms_clamp_span kept it inside [0, max]
+                if (is_zoom) s_track_held = false;
             } else if (dir < 0) {
                 *run += step;
                 if (*run >= home_seek_locked(is_zoom)) {   // reached the stop
@@ -1210,6 +1219,7 @@ static bool ms_open(void) {
     s_stream_read_at = -1;
     s_track_offset = 0;
     s_track_set = false;
+    s_track_held = false;
     if (!s_board.wait_stream) s_streaming = true;   // the lens steps without the sensor
     int rec_zoom = -1, rec_focus = -1;
     s_state_broken = false;

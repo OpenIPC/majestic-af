@@ -521,6 +521,26 @@ TEST rewired_lens_homes_again(void) {
     PASS();
 }
 
+// Focus homed by a pass stays on its stop: no zoom has moved, so there is nothing
+// for tracking to follow, and the pass steps from where it homed.
+TEST focus_homed_by_a_pass_stays_put(void) {
+    char text[1024];
+    open_board();
+    snprintf(text, sizeof text, "%shome=0\n", BOARD);
+    write_board(text);
+    ASSERT(ACT.open());
+    ASSERT(ACT.emit(PTZ_WIDE, 0));   // toward the zoom's home stop, until it is found
+    wait_idle();
+    ASSERT(ACT.emit(PTZ_STOP, 0));
+    ASSERT(ACT.focus_home());
+    ASSERT_EQ(0, ACT.focus_pos());
+    fake_forget();
+    wait_idle();
+    ASSERT_EQ(0, fake_bursts());
+    ASSERT_EQ(0, ACT.focus_pos());
+    PASS();
+}
+
 TEST board_needs_its_bus(void) {
     open_board();
     fake_device_present(false);
@@ -541,5 +561,6 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(full_track_table_loads);
     RUN_TEST(failed_pulse_is_not_counted);
     RUN_TEST(rewired_lens_homes_again);
+    RUN_TEST(focus_homed_by_a_pass_stays_put);
     RUN_TEST(board_needs_its_bus);
 }
