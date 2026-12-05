@@ -1126,6 +1126,28 @@ TEST night_mode_pulses_the_heads_filter_and_stops_nothing(void) {
     PASS();
 }
 
+// The capability line says when night mode moves the filter, so a page can
+// tell a filter on a motor chip from one with no pins at all.
+TEST the_line_says_when_night_mode_moves_the_filter(void) {
+    char caps[PTZ_CAPS_MAX];
+    start(false);
+    ASSERT_EQ(NULL, strstr(motion_describe(caps, sizeof caps), "ircut="));
+    fake.ircut_follows_night = true;
+    ASSERT(strstr(motion_describe(caps, sizeof caps), " ircut=night"));
+    fake.ircut_follows_night = false;
+    stop();
+
+    start_with_head(false);
+    head_ircut = true;
+    head.ircut_follows_night = true;
+    motion_describe(caps, sizeof caps);
+    const char *ir = strstr(caps, " ircut=night");
+    ASSERT(ir);
+    ASSERT(ir < strstr(caps, " head="));   /* before the head's tokens */
+    stop_with_head();
+    PASS();
+}
+
 // A head that declares the flag but has not opened takes no pulse.
 TEST night_mode_skips_a_head_that_is_not_open(void) {
     use_head = true;
@@ -1320,6 +1342,7 @@ SUITE(motion_report_suite) {
     RUN_TEST(night_mode_leaves_a_lens_that_does_not_declare_it_alone);
     RUN_TEST(night_mode_pulses_the_filter_where_the_lens_declares_it);
     RUN_TEST(night_mode_pulses_the_heads_filter_and_stops_nothing);
+    RUN_TEST(the_line_says_when_night_mode_moves_the_filter);
     RUN_TEST(night_mode_skips_a_head_that_is_not_open);
     RUN_TEST(an_operators_day_goes_to_a_head_that_owns_the_filter);
     RUN_TEST(a_lens_without_day_and_night_leaves_them_to_the_head);
