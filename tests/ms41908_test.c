@@ -54,27 +54,29 @@ bool sdk_get_focus_value(unsigned *fv) {
     return t_fv_reads;
 }
 
-// The ptz.lens* settings the WebUI shows; 0 and false are what an unset one reads.
-// t_lens_home is -1 while ptz.lensHome is unset, which reads as false and as an
-// empty string.
-static int t_lens_zoom_steps, t_lens_focus_steps;
-static int t_lens_home = -1;
+// The ptz.lens* settings the WebUI shows. majestic holds one nobody set at its
+// schema default, so that is what an unset one reads.
+static int t_lens_zoom_steps = MS_ZOOM_MAX, t_lens_focus_steps = MS_FOCUS_MAX;
+static int t_lens_zoom_max = (int)MS_MAG_MAX;
+static bool t_lens_home;
 
 int config_get_int(const char *path, const char *key) {
     (void)path;
     if (!strcmp(key, "lensZoomSteps")) return t_lens_zoom_steps;
     if (!strcmp(key, "lensFocusSteps")) return t_lens_focus_steps;
+    if (!strcmp(key, "lensZoomMax")) return t_lens_zoom_max;
     return 0;
 }
 
 bool config_get_boolean(const char *path, const char *key) {
     (void)path;
-    return !strcmp(key, "lensHome") && t_lens_home > 0;
+    return !strcmp(key, "lensHome") && t_lens_home;
 }
 
 const char *config_get_string(const char *path, const char *key) {
     (void)path;
-    if (!strcmp(key, "lensHome") && t_lens_home >= 0) return t_lens_home ? "true" : "false";
+    if (!strcmp(key, "lensHome")) return t_lens_home ? "true" : "false";
+    if (!strcmp(key, "lensZoomReversed") || !strcmp(key, "lensSwap")) return "false";
     return "";
 }
 
@@ -303,8 +305,10 @@ static void log_clear(void) {
 
 static void setup(void *arg) {
     (void)arg;
-    t_lens_zoom_steps = t_lens_focus_steps = 0;
-    t_lens_home = -1;
+    t_lens_zoom_steps = MS_ZOOM_MAX;
+    t_lens_focus_steps = MS_FOCUS_MAX;
+    t_lens_zoom_max = (int)MS_MAG_MAX;
+    t_lens_home = false;
     pthread_mutex_lock(&t_mu);
     t_zoom_starts = t_zoom_stops = 0;
     pthread_mutex_unlock(&t_mu);
@@ -762,31 +766,42 @@ TEST no_bounce_at_the_wide_end(void) {
     PASS();
 }
 
-// The board file decides figures the WebUI still shows. Each one it overrides
-// with another value is said, with both values.
+// The board file decides figures the WebUI still shows. Each one set away from
+// its default that it overrides with another value is said, with both values.
 TEST board_overrides_are_said(void) {
     open_board();
-    t_lens_zoom_steps = 2610;
+    t_lens_zoom_steps = 3000;
     t_lens_focus_steps = 1550;   // what the file says too: nothing to tell
-    t_lens_home = 0;
+    t_lens_zoom_max = 20;
     ASSERT(ACT.open());
-    ASSERT(logged("sets zoom_travel=1044, so ptz.lensZoomSteps (2610) is not used"));
+    ASSERT(logged("sets zoom_travel=1044, so ptz.lensZoomSteps (3000) is not used"));
     ASSERT_FALSE(logged("ptz.lensFocusSteps"));
-    ASSERT(logged("sets home=1, so ptz.lensHome (false) is not used"));
-    ASSERT_FALSE(logged("ptz.lensZoomMax"));   // unset
+    ASSERT(logged("sets zoom_mag=2.90, so ptz.lensZoomMax (20) is not used"));
     PASS();
 }
 
-// An unset boolean reads as false, which is no value the owner chose: the file
-// overriding it is not said. One set to what the file says is not said either.
-TEST unset_boolean_is_not_said_overridden(void) {
-    for (int home = -1; home <= 1; home += 2) {
+// A setting at its default may be one nobody set, so the file overriding it is
+// not said: here every ptz.lens* reads as majestic presents an unset one.
+TEST settings_at_their_defaults_are_not_said(void) {
+    open_board();
+    ASSERT(ACT.open());
+    ASSERT(logged("homing the lens"));
+    ASSERT_FALSE(logged("is not used"));
+    PASS();
+}
+
+// ptz.lensHome set to true is said only against a file that says home=0.
+TEST a_set_boolean_is_said_against_the_file(void) {
+    for (int home = 0; home <= 1; home++) {
+        char text[1024];
         open_board();
-        t_lens_home = home;
+        snprintf(text, sizeof text, "%shome=%d\n", BOARD, home);
+        write_board(text);
+        t_lens_home = true;
         log_clear();
         ASSERT(ACT.open());
-        ASSERT(logged("homing the lens"));
-        ASSERT_FALSE(logged("ptz.lensHome"));
+        ASSERT_EQ(home == 0, logged("sets home=0, so ptz.lensHome (true) is not used"));
+        ASSERT_EQ(home != 0, !logged("ptz.lensHome"));
         ACT.close();
     }
     PASS();
@@ -883,7 +898,8 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(a_failed_burst_ends_the_bounce);
     RUN_TEST(no_bounce_at_the_wide_end);
     RUN_TEST(board_overrides_are_said);
-    RUN_TEST(unset_boolean_is_not_said_overridden);
+    RUN_TEST(settings_at_their_defaults_are_not_said);
+    RUN_TEST(a_set_boolean_is_said_against_the_file);
     RUN_TEST(the_longest_line);
     RUN_TEST(homing_back_wide_is_bounced);   // last: its saved magnification stays
 }

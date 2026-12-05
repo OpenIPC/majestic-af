@@ -220,8 +220,8 @@ A board other than the Hi3516A one describes itself in `/etc/ms41908.conf`, one
 `key=value` per line, each at most 1022 characters. Without the file nothing changes.
 A figure in the file takes precedence over the `ptz.lens*` setting for it, and those
 settings still supply anything the file leaves out. The WebUI still shows such a
-setting, so at every open the log names each one the owner set that the file overrides,
-with both values.
+setting, so at every open the log names each one set away from its default that the file
+overrides, with both values.
 
 | Key | Default | |
 |---|---|---|

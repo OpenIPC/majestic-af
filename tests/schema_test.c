@@ -106,6 +106,17 @@ TEST the_head_key_is_a_whole_plugin_key(void) {
     PASS();
 }
 
+// The lens settings' defaults are printed from the backend's constants, which
+// it also compares each setting with, so the bytes are pinned here.
+TEST lens_defaults_are_the_backends_constants(void) {
+    static char buf[SCHEMA_MAX];
+    ASSERT(schema_write(buf, sizeof buf, actuator_choice, actuator_head_choice));
+    ASSERT(strstr(buf, "\"lensZoomSteps\":{\"type\":\"integer\",\"default\":2610,") != NULL);
+    ASSERT(strstr(buf, "\"lensFocusSteps\":{\"type\":\"integer\",\"default\":1280,") != NULL);
+    ASSERT(strstr(buf, "\"lensZoomMax\":{\"type\":\"integer\",\"default\":16,") != NULL);
+    PASS();
+}
+
 // ---- which head a camera gets (actuator_select_head) ---------------------
 
 static bool pans(enum PtzVerb v) { (void)v; return true; }
@@ -191,6 +202,7 @@ SUITE(schema_suite) {
     RUN_TEST(a_buffer_too_small_says_nothing);
     RUN_TEST(an_empty_list_is_still_an_object);
     RUN_TEST(the_head_key_is_a_whole_plugin_key);
+    RUN_TEST(lens_defaults_are_the_backends_constants);
     RUN_TEST(no_head_unless_one_is_named);
     RUN_TEST(a_pelco_d_head_beside_an_spi_lens);
     RUN_TEST(a_head_the_lens_cannot_have_is_refused_with_a_reason);
