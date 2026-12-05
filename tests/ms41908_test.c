@@ -54,14 +54,17 @@ bool sdk_get_focus_value(unsigned *fv) {
     return t_fv_reads;
 }
 
-// The ptz.lens* settings the WebUI shows; 0 and false are what an unset one reads.
-static int t_lens_zoom_steps, t_lens_focus_steps;
+// The ptz.lens* settings the WebUI shows. majestic holds one nobody set at its
+// schema default, so that is what an unset one reads.
+static int t_lens_zoom_steps = MS_ZOOM_MAX, t_lens_focus_steps = MS_FOCUS_MAX;
+static int t_lens_zoom_max = (int)MS_MAG_MAX;
 static bool t_lens_home;
 
 int config_get_int(const char *path, const char *key) {
     (void)path;
     if (!strcmp(key, "lensZoomSteps")) return t_lens_zoom_steps;
     if (!strcmp(key, "lensFocusSteps")) return t_lens_focus_steps;
+    if (!strcmp(key, "lensZoomMax")) return t_lens_zoom_max;
     return 0;
 }
 
@@ -71,7 +74,9 @@ bool config_get_boolean(const char *path, const char *key) {
 }
 
 const char *config_get_string(const char *path, const char *key) {
-    (void)path, (void)key;
+    (void)path;
+    if (!strcmp(key, "lensHome")) return t_lens_home ? "true" : "false";
+    if (!strcmp(key, "lensZoomReversed") || !strcmp(key, "lensSwap")) return "false";
     return "";
 }
 
@@ -300,7 +305,9 @@ static void log_clear(void) {
 
 static void setup(void *arg) {
     (void)arg;
-    t_lens_zoom_steps = t_lens_focus_steps = 0;
+    t_lens_zoom_steps = MS_ZOOM_MAX;
+    t_lens_focus_steps = MS_FOCUS_MAX;
+    t_lens_zoom_max = (int)MS_MAG_MAX;
     t_lens_home = false;
     pthread_mutex_lock(&t_mu);
     t_zoom_starts = t_zoom_stops = 0;
@@ -702,6 +709,38 @@ TEST a_stop_during_the_bounce_ends_it(void) {
     PASS();
 }
 
+static void stop_and_fail(void) {
+    ACT.emit(PTZ_STOP, 0);
+    fake_strobe_fails(true);
+}
+
+// A failed burst ends the bounce: nothing else would, and the core hears the zoom
+// stop while the bus is still failing. A bus that recovers is not bounced later.
+TEST a_failed_burst_ends_the_bounce(void) {
+    ASSERT(open_with_slack(40));
+    zoom_for(PTZ_TELE, 20);
+    pthread_mutex_lock(&t_mu);
+    t_zoom_starts = t_zoom_stops = 0;
+    pthread_mutex_unlock(&t_mu);
+    fake_at_burst(6, stop_and_fail);
+    ASSERT(ACT.emit(PTZ_WIDE, 0));
+    int stops = 0;
+    for (int i = 0; i < 200 && !stops; i++) {
+        msleep(5);
+        pthread_mutex_lock(&t_mu);
+        stops = t_zoom_stops;
+        pthread_mutex_unlock(&t_mu);
+    }
+    ASSERT_EQ(1, stops);
+    int from = fake_bursts();
+    fake_strobe_fails(false);
+    wait_idle();
+    ASSERT_EQ(0, zoom_bursts_since(from));
+    ASSERT_EQ(210, zoom_count());
+    ASSERT_EQ(210 * 16, fake_pos(0));   // the slack is left in
+    PASS();
+}
+
 // A zoom-out held to the wide end has no room to go on: no bounce. One stopped a
 // few steps short of it goes on as far as there is room, and comes back as far.
 TEST no_bounce_at_the_wide_end(void) {
@@ -727,18 +766,44 @@ TEST no_bounce_at_the_wide_end(void) {
     PASS();
 }
 
-// The board file decides figures the WebUI still shows. Each one it overrides
-// with another value is said, with both values.
+// The board file decides figures the WebUI still shows. Each one set away from
+// its default that it overrides with another value is said, with both values.
 TEST board_overrides_are_said(void) {
     open_board();
-    t_lens_zoom_steps = 2610;
+    t_lens_zoom_steps = 3000;
     t_lens_focus_steps = 1550;   // what the file says too: nothing to tell
-    t_lens_home = false;
+    t_lens_zoom_max = 20;
     ASSERT(ACT.open());
-    ASSERT(logged("sets zoom_travel=1044, so ptz.lensZoomSteps (2610) is not used"));
+    ASSERT(logged("sets zoom_travel=1044, so ptz.lensZoomSteps (3000) is not used"));
     ASSERT_FALSE(logged("ptz.lensFocusSteps"));
-    ASSERT(logged("sets home=1, so ptz.lensHome (false) is not used"));
-    ASSERT_FALSE(logged("ptz.lensZoomMax"));   // unset
+    ASSERT(logged("sets zoom_mag=2.90, so ptz.lensZoomMax (20) is not used"));
+    PASS();
+}
+
+// A setting at its default may be one nobody set, so the file overriding it is
+// not said: here every ptz.lens* reads as majestic presents an unset one.
+TEST settings_at_their_defaults_are_not_said(void) {
+    open_board();
+    ASSERT(ACT.open());
+    ASSERT(logged("homing the lens"));
+    ASSERT_FALSE(logged("is not used"));
+    PASS();
+}
+
+// ptz.lensHome set to true is said only against a file that says home=0.
+TEST a_set_boolean_is_said_against_the_file(void) {
+    for (int home = 0; home <= 1; home++) {
+        char text[1024];
+        open_board();
+        snprintf(text, sizeof text, "%shome=%d\n", BOARD, home);
+        write_board(text);
+        t_lens_home = true;
+        log_clear();
+        ASSERT(ACT.open());
+        ASSERT_EQ(home == 0, logged("sets home=0, so ptz.lensHome (true) is not used"));
+        ASSERT_EQ(home != 0, !logged("ptz.lensHome"));
+        ACT.close();
+    }
     PASS();
 }
 
@@ -757,6 +822,50 @@ TEST the_longest_line(void) {
         ASSERT_FALSE(logged("ignoring 'x"));   // never read as pieces
         ACT.close();
     }
+    PASS();
+}
+
+// On a lens whose zoom homes at tele, homing takes the zoom back by driving it wide,
+// which ends as a zoom-out does and is bounced like one. The zoom comes to rest at
+// its saved count approached from wide, where a tele approach to that count leaves
+// it, and focus is on the table for it. The core hears one move.
+// The saved magnification outlives the test, so it runs last.
+TEST homing_back_wide_is_bounced(void) {
+    char text[1024];
+    MsBoard b;
+    ms_board_defaults(&b);
+    ASSERT(ms_board_line(&b, "track=0:300,522:500,1044:900"));
+    MsLens l = MS_LENS_DEFAULT;
+    l.zoom_max = 1044;
+    l.mag_max = 2.9f;
+    open_board();
+    snprintf(text, sizeof text, "%szoom_home=tele\nzoom_out_overshoot=40\n", BOARD);
+    write_board(text);
+    fake_backlash(0, SLACK);
+    fake_place(0, 300 * 16);   // where the saved magnification says
+    ASSERT(ACT.seed_mag(ms_lens_zoom_mag(&l, 300)));
+    ASSERT(ACT.open());
+    wait_idle();
+    ASSERT(logged("homed, zoom at 300 of 1044"));
+    ASSERT_EQ(300 * 16, fake_pos(0));
+    ASSERT_EQ(ms_track_focus(&b, 300), ACT.focus_pos());
+    ASSERT_EQ(ms_track_focus(&b, 300) * 20, fake_pos(1));
+    // From the end: the tele leg, then the return and the wide leg as one run.
+    int up = 0, down = 0;
+    for (int i = fake_bursts() - 1; i >= 0; i--) {
+        FakeBurst z = fake_burst_at(i);
+        if (!z.units[0]) continue;
+        if (z.dir[0] < 0 && up) break;
+        if (z.dir[0] < 0) down += z.units[0];
+        else up += z.units[0];
+    }
+    ASSERT_EQ(40 * 16, down);
+    ASSERT_EQ((300 + 40) * 16, up);
+    pthread_mutex_lock(&t_mu);
+    int starts = t_zoom_starts, stops = t_zoom_stops;
+    pthread_mutex_unlock(&t_mu);
+    ASSERT_EQ(2, starts);   // the seek into the stop, then the return with its bounce
+    ASSERT_EQ(2, stops);
     PASS();
 }
 
@@ -786,7 +895,11 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(board_needs_its_bus);
     RUN_TEST(zoom_out_overshoot_takes_up_the_slack);
     RUN_TEST(a_stop_during_the_bounce_ends_it);
+    RUN_TEST(a_failed_burst_ends_the_bounce);
     RUN_TEST(no_bounce_at_the_wide_end);
     RUN_TEST(board_overrides_are_said);
+    RUN_TEST(settings_at_their_defaults_are_not_said);
+    RUN_TEST(a_set_boolean_is_said_against_the_file);
     RUN_TEST(the_longest_line);
+    RUN_TEST(homing_back_wide_is_bounced);   // last: its saved magnification stays
 }

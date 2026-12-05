@@ -1169,6 +1169,13 @@ static void *step_thread(void *arg) {
                 report = true;
             }
             if (s_home_phase == 0) s_moved_manual = true;
+        } else if (is_zoom && s_bounce) {
+            // Nobody holds a bounce, so no stop or deadline comes to end it, and an af3
+            // pass waits for it. On a bus or strobe that keeps failing it would retry
+            // for ever.
+            s_bounce = 0;
+            s_zoom_dir = 0;
+            s_zoom_last_wide = false;
         }
         pthread_mutex_unlock(&s_mu);
         if (report) {
@@ -1196,17 +1203,19 @@ static int lens_int(const char *key, int lo, int hi, int def) {
 
 // The WebUI still shows a ptz.lens* setting the board file decides. Said at every
 // open for each one whose value the file overrides, so an owner who changes the
-// setting and sees nothing happen can find out why.
+// setting and sees nothing happen can find out why. majestic holds a setting nobody
+// touched at its schema default, and nothing tells that apart from one set to the
+// default, so only a value off the default is said.
 static void board_overrides(const char *setting, const char *key, const char *board,
                             const char *ignored) {
     log_i("ms41908: %s sets %s=%s, so ptz.%s (%s) is not used", MS_CONF_PATH, key, board,
           setting, ignored);
 }
 
-static void board_overrides_int(const char *setting, const char *key, int board, int lo,
-                                int hi) {
+static void board_overrides_int(const char *setting, const char *key, int board, int def,
+                                int lo, int hi) {
     int v = config_get_int("ptz", setting);
-    if (v < lo || v > hi || v == board) return;   // unset, or the same
+    if (v < lo || v > hi || v == def || v == board) return;
     char b[16], s[16];
     snprintf(b, sizeof b, "%d", board);
     snprintf(s, sizeof s, "%d", v);
@@ -1214,19 +1223,21 @@ static void board_overrides_int(const char *setting, const char *key, int board,
 }
 
 static void board_overrides_bool(const char *setting, const char *key, const char *board_val,
-                                 bool board) {
+                                 bool board, bool def) {
     bool v = config_get_boolean("ptz", setting);
-    if (v != board) board_overrides(setting, key, board_val, v ? "true" : "false");
+    if (v != def && v != board) board_overrides(setting, key, board_val, v ? "true" : "false");
 }
 
 static void ms_board_overrides(const MsBoard *b) {
     if (b->travel[MS_ZOOM] > 0)
-        board_overrides_int("lensZoomSteps", "zoom_travel", b->travel[MS_ZOOM], 200, 20000);
+        board_overrides_int("lensZoomSteps", "zoom_travel", b->travel[MS_ZOOM], MS_ZOOM_MAX,
+                            200, 20000);
     if (b->travel[MS_FOCUS] > 0)
-        board_overrides_int("lensFocusSteps", "focus_travel", b->travel[MS_FOCUS], 200, 20000);
+        board_overrides_int("lensFocusSteps", "focus_travel", b->travel[MS_FOCUS], MS_FOCUS_MAX,
+                            200, 20000);
     if (b->zoom_mag > 0) {
         int v = config_get_int("ptz", "lensZoomMax");
-        if (v >= 2 && v <= 60 && (float)v != b->zoom_mag) {
+        if (v >= 2 && v <= 60 && v != (int)MS_MAG_MAX && (float)v != b->zoom_mag) {
             char m[16], s[16];
             snprintf(m, sizeof m, "%.2f", b->zoom_mag);
             snprintf(s, sizeof s, "%d", v);
@@ -1235,11 +1246,11 @@ static void ms_board_overrides(const MsBoard *b) {
     }
     if (b->zoom_home_wide >= 0)
         board_overrides_bool("lensZoomReversed", "zoom_home",
-                             b->zoom_home_wide ? "wide" : "tele", b->zoom_home_wide != 0);
+                             b->zoom_home_wide ? "wide" : "tele", b->zoom_home_wide != 0, false);
     if (b->swap >= 0)
-        board_overrides_bool("lensSwap", "swap", b->swap ? "1" : "0", b->swap != 0);
+        board_overrides_bool("lensSwap", "swap", b->swap ? "1" : "0", b->swap != 0, false);
     if (b->home >= 0)
-        board_overrides_bool("lensHome", "home", b->home ? "1" : "0", b->home != 0);
+        board_overrides_bool("lensHome", "home", b->home ? "1" : "0", b->home != 0, false);
 }
 
 // A figure the board file gives is the board's; ptz.lens* say the rest.

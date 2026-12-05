@@ -3,6 +3,8 @@
 
 #include "schema.h"
 
+#include "act_ms41908.h"
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -130,18 +132,20 @@ bool schema_write(char *buf, size_t cap,
                 "swing between two presets.\"}");
         // The MS41908M lens's geometry (act_ms41908.c, ms_lens_from_config). The
         // defaults are the 16x LH13 lens's, so a board that sets none is as before.
-        put(&o, ",\"lensZoomSteps\":{\"type\":\"integer\",\"default\":2610,"
+        // They come from the backend's constants because it compares each setting
+        // with its default to tell what the owner set.
+        put(&o, ",\"lensZoomSteps\":{\"type\":\"integer\",\"default\":%d,"
                 "\"minimum\":200,\"maximum\":20000,\"title\":\"Lens zoom travel\","
                 "\"x-unit\":\"steps\",\"help\":\"MS41908 lens only: zoom microsteps "
-                "from one end stop to the other.\"}");
-        put(&o, ",\"lensFocusSteps\":{\"type\":\"integer\",\"default\":1280,"
+                "from one end stop to the other.\"}", MS_ZOOM_MAX);
+        put(&o, ",\"lensFocusSteps\":{\"type\":\"integer\",\"default\":%d,"
                 "\"minimum\":200,\"maximum\":20000,\"title\":\"Lens focus travel\","
                 "\"x-unit\":\"steps\",\"help\":\"MS41908 lens only: focus microsteps "
-                "from one end stop to the other.\"}");
-        put(&o, ",\"lensZoomMax\":{\"type\":\"integer\",\"default\":16,"
+                "from one end stop to the other.\"}", MS_FOCUS_MAX);
+        put(&o, ",\"lensZoomMax\":{\"type\":\"integer\",\"default\":%d,"
                 "\"minimum\":2,\"maximum\":60,\"title\":\"Lens zoom ratio\","
                 "\"x-unit\":\"x\",\"help\":\"MS41908 lens only: the magnification "
-                "at the tele end.\"}");
+                "at the tele end.\"}", (int)MS_MAG_MAX);
         put(&o, ",\"lensZoomReversed\":{\"type\":\"boolean\",\"default\":false,"
                 "\"title\":\"Lens zoom reversed\",\"help\":\"MS41908 lens only: the "
                 "zoom motor's home stop is the wide end, not the tele end.\"}");
