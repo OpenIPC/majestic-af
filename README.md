@@ -214,7 +214,8 @@ until the sensor streams (`ms41908: waiting for the sensor to stream ...`). An a
 has not found its home stop yet moves toward it only: away from it nothing bounds the
 travel, so FAR or the away zoom is refused until a seek has found the origin. The backend logs each axis's position
 at the end of every move (`ms41908: zoom at N of M ...`), which is how a lens's
-travel is measured on the camera.
+travel is measured on the camera. Between moves the lens stays held, with its coil
+current lowered to a third of full scale.
 
 A board other than the Hi3516A one describes itself in `/etc/ms41908.conf`, one
 `key=value` per line, each at most 1022 characters. Without the file nothing changes.
