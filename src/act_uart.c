@@ -133,11 +133,11 @@ static void dir_release(void) {
 }
 
 // True on a plain UART, which has no pin to move.
-static bool dir_set(bool send) {
+static bool dir_set(bool send, bool quiet) {
     if (u_dir_fd < 0 || write(u_dir_fd, send ? "1" : "0", 1) == 1) {
         return true;
     }
-    log_e("ptz: RS-485 direction pin stuck %s: %s", send ? "low" : "high",
+    if (!quiet) log_e("ptz: RS-485 direction pin stuck %s: %s", send ? "low" : "high",
           strerror(errno));
     return false;
 }
@@ -145,13 +145,13 @@ static bool dir_set(bool send) {
 // write() only queued the frame, and going back to listen now would cut it off
 // in the FIFO. tcdrain waits for the last stop bit, a few ms under u_mu, which
 // only ever delays the next frame.
-static bool drained(void) {
+static bool drained(bool quiet) {
     if (u_dir_fd < 0) {
         return true;
     }
     while (tcdrain(u_fd) != 0) {
         if (errno != EINTR) {
-            log_e("ptz: UART drain: %s", strerror(errno));
+            if (!quiet) log_e("ptz: UART drain: %s", strerror(errno));
             return false;
         }
     }
@@ -333,13 +333,13 @@ static ssize_t put_bytes(const unsigned char *buf, size_t len) {
 // or with EAGAIN even for eight bytes -- rare on an idle 115200 line, but a
 // half-written Pelco frame is a frame the lens will not act on. Finish it,
 // bounded, rather than log it and move on.
-static bool write_raw(const unsigned char *buf, size_t len) {
+static bool write_frame(const unsigned char *buf, size_t len, bool quiet) {
     if (u_fd < 0 || !len) {
         return false;
     }
     // A frame sent with the transceiver listening reaches nobody, so it is not
     // sent. Failing here tells motion it did not go out, which is the truth.
-    if (!dir_set(true)) {
+    if (!dir_set(true, quiet)) {
         return false;
     }
     if (u_net && !net_alive() && !net_reconnect()) {
@@ -367,14 +367,18 @@ static bool write_raw(const unsigned char *buf, size_t len) {
         }
     }
     bool ok = done == len;
-    if (!ok) {
+    if (!ok && !quiet) {
         log_e("ptz: short %s write (%u of %u): %s", u_net ? "gateway" : "UART",
               (unsigned)done, (unsigned)len, strerror(errno));
     }
     // The pin goes back down whatever happened: a transceiver left in send
     // holds the bus against the head.
-    ok = drained() && ok;
-    return dir_set(false) && ok;
+    ok = drained(quiet) && ok;
+    return dir_set(false, quiet) && ok;
+}
+
+static bool write_raw(const unsigned char *buf, size_t len) {
+    return write_frame(buf, len, false);
 }
 
 static bool uart_open(void) {
@@ -682,6 +686,7 @@ static void *stats_thread(void *arg) {
     static unsigned short zones[512 * AF_ZONE_FIELDS];
     int fps = config_get_int("video0", "fps");
     long period_us = 1000000L / (fps > 0 && fps <= 120 ? fps : 30);
+    bool failing = false;
     for (;;) {
         unsigned rows = 0, cols = 0;
         unsigned char f[PTZ_ANJOY_STATS_LEN];
@@ -692,9 +697,23 @@ static void *stats_thread(void *arg) {
         }
         bool sent = false;
         if (n > 0) {
+            // Live before the frame goes: the board can answer it with 0x51 while
+            // write_frame still drains, and the engine reads that answer as
+            // "focus it yourself" only if the stream already counts as live.
+            if (!failing) {
+                pthread_mutex_lock(&u_stats_mu);
+                u_stats_live = true;
+                pthread_mutex_unlock(&u_stats_mu);
+            }
             pthread_mutex_lock(&u_mu);
-            sent = write_raw(f, (size_t)n);
+            sent = write_frame(f, (size_t)n, true);
             pthread_mutex_unlock(&u_mu);
+            if (!sent && !failing) {
+                log_e("ptz: the lens board's statistics stream stopped");
+            } else if (sent && failing) {
+                log_i("ptz: the lens board's statistics stream resumed");
+            }
+            failing = !sent;
         }
         pthread_mutex_lock(&u_stats_mu);
         u_stats_live = sent;

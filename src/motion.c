@@ -352,7 +352,7 @@ static void *motion_thread(void *arg) {
         if (rebook && !own_focus) {
             af_book_after_zoom(t + quiet, gen);
         }
-        if (rebook_pt && !(mo_act && mo_act->own_focus)) {
+        if (rebook_pt && !own_focus) {
             af_book_after_pt(t + quiet, gen);
         }
         if (!busy && af_book_tick(t)) {
