@@ -195,7 +195,8 @@ void af_note_manual_focus(void) { manual_focuses++; }
 unsigned af_focus_gen(void) { return 0; }
 static volatile int bookings = 0;   /* after-zoom passes booked */
 void af_book_after_zoom(long at_ms, unsigned gen) { (void)at_ms; (void)gen; bookings++; }
-void af_book_after_pt(long at_ms, unsigned gen) { (void)at_ms; (void)gen; }
+static volatile int pt_bookings = 0;   /* after-pan passes booked */
+void af_book_after_pt(long at_ms, unsigned gen) { (void)at_ms; (void)gen; pt_bookings++; }
 static volatile int book_ticks = 0;   /* watchdog ticks that offered a booked pass a start */
 bool af_book_tick(long now) { (void)now; book_ticks++; return false; }
 bool af_alive(void) { return false; }
@@ -369,6 +370,33 @@ TEST a_lens_with_its_own_focus_books_no_pass(void) {
     ASSERT_EQ(0, bookings);
     fake.own_focus = false;
     stop();
+    PASS();
+}
+
+// A lens that focuses itself only while it is fed statistics (anjoy) gets the
+// after-pan pass whenever the feed is down, and none while it runs.
+static bool fed = false;
+static bool fake_fed(void) { return fed; }
+
+TEST a_pan_books_a_pass_unless_the_lens_focuses_itself_now(void) {
+    fake.own_focus = true;
+    fake.own_focus_now = fake_fed;
+    fed = false;
+    start(false);
+    pt_bookings = 0;
+    ASSERT(motion_move(PTZ_LEFT, 100));
+    sleep_ms(400);
+    ASSERTm("a pan booked no pass while the stream was down", pt_bookings > 0);
+    stop();
+    fed = true;
+    start(false);
+    pt_bookings = 0;
+    ASSERT(motion_move(PTZ_LEFT, 100));
+    sleep_ms(400);
+    ASSERT_EQ(0, pt_bookings);
+    stop();
+    fake.own_focus = false;
+    fake.own_focus_now = NULL;
     PASS();
 }
 
@@ -1307,6 +1335,7 @@ SUITE(motion_report_suite) {
     RUN_TEST(a_takeover_mid_pass_leaves_no_focus_report_behind);
     RUN_TEST(a_lens_settling_after_a_zoom_is_focus_moving);
     RUN_TEST(a_lens_with_its_own_focus_books_no_pass);
+    RUN_TEST(a_pan_books_a_pass_unless_the_lens_focuses_itself_now);
     RUN_TEST(a_diagonal_is_a_move_on_both_axes);
     RUN_TEST(a_backend_that_reports_itself_is_left_to_it);
     RUN_TEST(a_speed_reaches_only_a_motor_that_keeps_it);

@@ -31,6 +31,8 @@
 #include <majestic/af_plugin_abi.h>   // config_get_* — the core's seams
 #include <majestic/log.h>
 
+#pragma weak sdk_get_focus_zones
+
 #include "proto.h"
 
 // Where a GPIO is driven from. A define so the test can stand a directory in.
@@ -131,11 +133,11 @@ static void dir_release(void) {
 }
 
 // True on a plain UART, which has no pin to move.
-static bool dir_set(bool send) {
+static bool dir_set(bool send, bool quiet) {
     if (u_dir_fd < 0 || write(u_dir_fd, send ? "1" : "0", 1) == 1) {
         return true;
     }
-    log_e("ptz: RS-485 direction pin stuck %s: %s", send ? "low" : "high",
+    if (!quiet) log_e("ptz: RS-485 direction pin stuck %s: %s", send ? "low" : "high",
           strerror(errno));
     return false;
 }
@@ -143,13 +145,13 @@ static bool dir_set(bool send) {
 // write() only queued the frame, and going back to listen now would cut it off
 // in the FIFO. tcdrain waits for the last stop bit, a few ms under u_mu, which
 // only ever delays the next frame.
-static bool drained(void) {
+static bool drained(bool quiet) {
     if (u_dir_fd < 0) {
         return true;
     }
     while (tcdrain(u_fd) != 0) {
         if (errno != EINTR) {
-            log_e("ptz: UART drain: %s", strerror(errno));
+            if (!quiet) log_e("ptz: UART drain: %s", strerror(errno));
             return false;
         }
     }
@@ -331,13 +333,13 @@ static ssize_t put_bytes(const unsigned char *buf, size_t len) {
 // or with EAGAIN even for eight bytes -- rare on an idle 115200 line, but a
 // half-written Pelco frame is a frame the lens will not act on. Finish it,
 // bounded, rather than log it and move on.
-static bool write_raw(const unsigned char *buf, size_t len) {
+static bool write_frame(const unsigned char *buf, size_t len, bool quiet) {
     if (u_fd < 0 || !len) {
         return false;
     }
     // A frame sent with the transceiver listening reaches nobody, so it is not
     // sent. Failing here tells motion it did not go out, which is the truth.
-    if (!dir_set(true)) {
+    if (!dir_set(true, quiet)) {
         return false;
     }
     if (u_net && !net_alive() && !net_reconnect()) {
@@ -365,14 +367,18 @@ static bool write_raw(const unsigned char *buf, size_t len) {
         }
     }
     bool ok = done == len;
-    if (!ok) {
+    if (!ok && !quiet) {
         log_e("ptz: short %s write (%u of %u): %s", u_net ? "gateway" : "UART",
               (unsigned)done, (unsigned)len, strerror(errno));
     }
     // The pin goes back down whatever happened: a transceiver left in send
     // holds the bus against the head.
-    ok = drained() && ok;
-    return dir_set(false) && ok;
+    ok = drained(quiet) && ok;
+    return dir_set(false, quiet) && ok;
+}
+
+static bool write_raw(const unsigned char *buf, size_t len) {
+    return write_frame(buf, len, false);
 }
 
 static bool uart_open(void) {
@@ -659,26 +665,146 @@ static bool uart_line(char *port, size_t n, int *baud, int *addr) {
     return open_;
 }
 
+// The Anjoy board runs its own autofocus on the statistics frames the stock
+// firmware sends it once per ISP frame, and refocuses by itself after a zoom or
+// a pan. This thread is that stream. A grid the core cannot give sends nothing:
+// constant statistics set the board hunting for good, and the engine's wake
+// retries still unlock it.
+//
+// The one writer on the wire besides motion.c, on purpose: these frames move
+// nothing, and the board needs them through every move, a zoom above all, to
+// refocus when it stops. Pausing them for motion.c's arbitration would starve
+// the very search they feed. They go out whole under u_mu, between Pelco frames.
+static pthread_t u_stats;
+static bool u_stats_valid;
+static pthread_mutex_t u_stats_mu = PTHREAD_MUTEX_INITIALIZER;
+static bool u_stats_stop;   // u_stats_mu
+static bool u_stats_live;   // u_stats_mu: the last frame went out
+
+static void *stats_thread(void *arg) {
+    (void)arg;
+    static unsigned short zones[512 * AF_ZONE_FIELDS];
+    int fps = config_get_int("video0", "fps");
+    long period_us = 1000000L / (fps > 0 && fps <= 120 ? fps : 30);
+    bool failing = false;
+    for (;;) {
+        unsigned rows = 0, cols = 0;
+        unsigned char f[PTZ_ANJOY_STATS_LEN];
+        int n = 0;
+        if (sdk_get_focus_zones &&
+            sdk_get_focus_zones(zones, sizeof zones / sizeof *zones, &rows, &cols)) {
+            n = ptz_anjoy_stats_frame(zones, rows, cols, f);
+        }
+        bool sent = false;
+        if (n > 0) {
+            // Live before the frame goes: the board can answer it with 0x51 while
+            // write_frame still drains, and the engine reads that answer as
+            // "focus it yourself" only if the stream already counts as live.
+            if (!failing) {
+                pthread_mutex_lock(&u_stats_mu);
+                u_stats_live = true;
+                pthread_mutex_unlock(&u_stats_mu);
+            }
+            pthread_mutex_lock(&u_mu);
+            sent = write_frame(f, (size_t)n, true);
+            pthread_mutex_unlock(&u_mu);
+            if (!sent && !failing) {
+                log_e("ptz: the lens board's statistics stream stopped");
+            } else if (sent && failing) {
+                log_i("ptz: the lens board's statistics stream resumed");
+            }
+            failing = !sent;
+        }
+        pthread_mutex_lock(&u_stats_mu);
+        u_stats_live = sent;
+        bool stop = u_stats_stop;
+        pthread_mutex_unlock(&u_stats_mu);
+        if (stop) {
+            return NULL;
+        }
+        usleep((useconds_t)period_us);
+    }
+}
+
+static bool anjoy_streaming(void) {
+    pthread_mutex_lock(&u_stats_mu);
+    bool live = u_stats_live;
+    pthread_mutex_unlock(&u_stats_mu);
+    return live;
+}
+
+// A live stream unlocks the board with every frame; the constant wake frame
+// would only be an outlier among them for its contrast search.
+static bool anjoy_wake_blob(void) {
+    return anjoy_streaming() ? uart_fd() >= 0 : uart_wake_blob();
+}
+
+static bool anjoy_open(void) {
+    if (!uart_open()) {
+        return false;
+    }
+    if (!sdk_get_focus_zones) {
+        log_w("ptz: the core has no focus-zone statistics; the lens board will not autofocus");
+    }
+    pthread_mutex_lock(&u_stats_mu);
+    u_stats_stop = false;
+    u_stats_live = false;
+    pthread_mutex_unlock(&u_stats_mu);
+    u_stats_valid = pthread_create(&u_stats, NULL, stats_thread, NULL) == 0;
+    if (!u_stats_valid) {
+        log_e("ptz: cannot start the lens board's statistics stream");
+    }
+    return true;
+}
+
+static void anjoy_close(void) {
+    if (u_stats_valid) {
+        pthread_mutex_lock(&u_stats_mu);
+        u_stats_stop = true;
+        pthread_mutex_unlock(&u_stats_mu);
+        pthread_join(u_stats, NULL);
+        u_stats_valid = false;
+    }
+    pthread_mutex_lock(&u_stats_mu);
+    u_stats_live = false;
+    pthread_mutex_unlock(&u_stats_mu);
+    uart_close();
+}
+
+#define UART_ACTUATOR_COMMON                 \
+    .honours_speed = true,                   \
+    .proto_name = uart_proto_name,           \
+    .emit = uart_emit,                       \
+    .preset = uart_preset,                   \
+    .has_presets = uart_has_presets,         \
+    .has = uart_has,                         \
+    .wake = uart_wake,                       \
+    .fd = uart_fd,                           \
+    .line = uart_line,                       \
+    .derives_mag = false,                    \
+    .zoom_out_bounce_ms = uart_zoom_out_bounce_ms
+
+const Actuator act_anjoy = {
+    .name = "pelco",
+    UART_ACTUATOR_COMMON,
+    .wake_blob = anjoy_wake_blob,
+    .open = anjoy_open,
+    .close = anjoy_close,
+    .own_focus = true,
+    .own_focus_now = anjoy_streaming,
+};
+
 const Actuator act_uart = {
     .name = "pelco",   // the family; the resolved protocol name is proto.c's
     // Pan and tilt carry a speed byte (data 1 / data 2, 1..63), which is where
     // ptz_frame() puts the speed it is given. Zoom and focus frames have none,
     // and the XiongMai lens board ignores one anyway: the stock firmware sends
     // them the same at every DVRIP Step, and the zoom runs at the same rate.
-    .honours_speed = true,
-    .proto_name = uart_proto_name,
+    UART_ACTUATOR_COMMON,
+    .wake_blob = uart_wake_blob,
     .open = uart_open,
     .close = uart_close,
-    .emit = uart_emit,
-    .preset = uart_preset,
-    .has_presets = uart_has_presets,
-    .has = uart_has,
-    .wake_blob = uart_wake_blob,
-    .wake = uart_wake,
-    .fd = uart_fd,
-    .line = uart_line,
-    .derives_mag = false,
-    .backlash_ms = 0,      // af2's default, measured on the 85H50AI
+    .backlash_ms = 0,     // af2's default, measured on the 85H50AI
     // The 85H50AI's MCU goes on moving focus after a zoom stop: usually done within 1-3 s,
     // and the stock firmware's picture has settled by then. On one of the two boards measured
     // it made a last move as late as 9.4 s after the stop (4 runs in 6 at X3.0), to the same
@@ -688,5 +814,4 @@ const Actuator act_uart = {
     // starts once the usual settle is over and watches for the late move instead.
     .zoom_settle_ms = 3000,
     .zoom_late_ms = 10000,
-    .zoom_out_bounce_ms = uart_zoom_out_bounce_ms,
 };
