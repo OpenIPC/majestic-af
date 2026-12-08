@@ -77,6 +77,10 @@ void motion_reset(void);
 // (the MS41908M SPI backend), which is what keeps the reader from starting.
 int motion_fd(void);
 
+// The reader found motion_fd() dead (a hung-up tty): have the lens's backend
+// open the port again onto the same descriptor. True if it is usable again.
+bool motion_port_revive(void);
+
 // True when the active actuator derives magnification itself (it commands the
 // zoom motor) rather than reading it off a UART. The engine's UART reader and
 // its wake-retry then stay off — the backend pushes mag through af_zoom_report().

@@ -663,7 +663,8 @@ static void *af_zoom_thread(void *arg) {
     // sets af_reader_stop and joins, so the reader exits within ~1 s of a reload.
     while (!af_reader_stop) {
         struct pollfd p = {.fd = fd, .events = POLLIN};
-        if (poll(&p, 1, 1000) <= 0 || !(p.revents & POLLIN)) {
+        const short dead = POLLHUP | POLLERR | POLLNVAL;
+        if (poll(&p, 1, 1000) <= 0 || !(p.revents & (POLLIN | dead))) {
             // The 1 s timeout is also when a settled value gets written out.
             // Here rather than in af_zoom_set() so the file write stays off the
             // parsing path, and off this thread's hot loop while a zoom is
@@ -696,6 +697,22 @@ static void *af_zoom_thread(void *arg) {
                 }
             }
         }
+        }
+        // A hung-up tty (a getty restarting on the same port) polls readable
+        // and reads 0 for good: without this the thread spun on it at full
+        // CPU, hearing nothing. The port is opened again under the same
+        // descriptor; until that works, wait as a quiet line does.
+        if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR) || (p.revents & dead)) {
+            // Paced either way: a port hung up again at once must not turn
+            // this into a loop of reopens and warnings.
+            accn = 0;
+            if (motion_port_revive()) {
+                msleep(200);
+            } else {
+                msleep(1000);
+                af_zoom_persist(false);
+                af_wake_retry();
+            }
         }
     }
     return NULL;   // the descriptor is motion.c's; it closes it

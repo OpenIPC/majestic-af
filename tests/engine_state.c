@@ -18,6 +18,7 @@
 
 #include <fcntl.h>
 #include <stdarg.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -92,6 +93,36 @@ bool motion_is_open(void) { return g_port_open != 0; }
 int g_own_focus = 0;
 bool motion_own_focus(void) { return g_own_focus != 0; }
 bool motion_wake_blob(void) { g_wake_blobs++; return true; }
+/* The reader found the descriptor dead. Reopened here as act_uart does it:
+ * a new line put on the SAME descriptor number, so the reader's copy works. */
+/* Shared with the reader thread, so under a lock. */
+static pthread_mutex_t g_revive_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_revives = 0;
+static int g_revive_ok = 0;
+bool motion_port_revive(void) {
+    pthread_mutex_lock(&g_revive_mu);
+    g_revives++;
+    bool ok = g_revive_ok != 0;
+    pthread_mutex_unlock(&g_revive_mu);
+    int p[2];
+    if (!ok || g_pipe[0] < 0 || pipe(p) != 0) return false;
+    dup2(p[0], g_pipe[0]);
+    close(p[0]);
+    g_pipe[1] = p[1];
+    return true;
+}
+static int revives(void) {
+    pthread_mutex_lock(&g_revive_mu);
+    int n = g_revives;
+    pthread_mutex_unlock(&g_revive_mu);
+    return n;
+}
+static void revive_ok(int ok) {
+    pthread_mutex_lock(&g_revive_mu);
+    g_revive_ok = ok;
+    if (!ok) g_revives = 0;
+    pthread_mutex_unlock(&g_revive_mu);
+}
 bool motion_start(void) { return g_port_open != 0; }
 void motion_stop_watchdog(void) {}
 void motion_reset(void) {}
@@ -663,6 +694,33 @@ TEST a_fed_lens_is_woken_only_until_it_answers(void) {
     PASS();
 }
 
+/* A getty restarting on the console hangs the lens's tty up: from then on it
+ * polls ready and reads nothing, for good. The reader used to spin on that at
+ * full CPU; it now has the port reopened, paced, and goes quiet once it is. */
+TEST a_hung_up_port_is_reopened_not_spun_on(void) {
+    g_port_open = 1;
+    g_af_enabled = true;
+    ASSERT(motion_fd() >= 0);
+    if (g_pipe[1] >= 0) { close(g_pipe[1]); g_pipe[1] = -1; }   /* hung up */
+    revive_ok(0);
+    af_engine_start();
+    af_reader_ensure();   /* motion_ready() starts it on a camera; stubbed here */
+    usleep(1500 * 1000);
+    int failed = revives();
+    revive_ok(1);         /* keeps the count */
+    usleep(1300 * 1000);
+    int revived = revives();
+    usleep(1000 * 1000);
+    int later = revives();
+    af_engine_stop();     /* the reader is joined before anything is judged */
+    revive_ok(0);
+    ASSERTm("the reader did not ask for the dead port back", failed >= 1);
+    ASSERTm("the reader spun on the dead port", failed <= 3);
+    ASSERT(revived > failed);
+    ASSERT_EQ_FMT(revived, later, "%d");   /* live again: no more asks */
+    PASS();
+}
+
 SUITE(engine_state_suite) {
     RUN_TEST(status_never_calls_a_shut_port_idle);
     RUN_TEST(status_ready_when_open_without_a_descriptor);
@@ -685,4 +743,5 @@ SUITE(engine_state_suite) {
     RUN_TEST(a_failed_pass_clears_the_saved_position);
     RUN_TEST(a_bright_flat_scene_is_not_done);
     RUN_TEST(the_landing_side_travels_with_the_position);
+    RUN_TEST(a_hung_up_port_is_reopened_not_spun_on);
 }
