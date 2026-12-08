@@ -321,6 +321,53 @@ static bool net_reconnect(void) {
     return ok;
 }
 
+// Raw, no carrier, at `speed`: the one line setup, for the open and for a
+// reopen after a hangup.
+static bool tty_line(int fd, int speed) {
+    struct termios tio;
+    memset(&tio, 0, sizeof(tio));
+    if (tcgetattr(fd, &tio) != 0) {
+        return false;
+    }
+    cfmakeraw(&tio);
+    tio.c_cflag |= (CLOCAL | CREAD);
+    return cfsetspeed(&tio, baud_const(speed)) == 0 && tcsetattr(fd, TCSANOW, &tio) == 0;
+}
+
+// The tty was hung up under us. Its descriptor answers EIO to every write, and
+// to the reader POLLHUP and reads of 0, for good: only a new open gets the port
+// back. On the XiongMai boards the lens MCU sits on the console UART, and a
+// getty on the console hangs the tty up every time init respawns it -- after
+// that no frame reached the lens until majestic was restarted, and a zoom whose
+// stop was lost ran into its end stop (OpenIPC/majestic-webui#783).
+//
+// Opened again onto the same descriptor number, so the fd() the magnification
+// reader holds stays this backend's, as net_reconnect() does for a gateway.
+// u_mu is held.
+static bool tty_reopen_locked(void) {
+    if (u_net || u_fd < 0 || !u_port[0]) {
+        return false;
+    }
+    log_w("ptz: %s was hung up under us; reopening it. Is a getty or a login "
+          "running on the same port (the console, /etc/inittab)? It reads the "
+          "lens's replies and hangs the port up each time it restarts",
+          u_port);
+    int fd = open(u_port, O_RDWR | O_NOCTTY | O_NONBLOCK);
+    if (fd < 0) {
+        log_e("ptz: cannot reopen %s: %s", u_port, strerror(errno));
+        return false;
+    }
+    bool ok = tty_line(fd, u_baud) && dup2(fd, u_fd) >= 0;
+    int e = errno;
+    close(fd);
+    if (!ok) {
+        log_e("ptz: cannot reopen %s: %s", u_port, strerror(e));
+        return false;
+    }
+    tcflush(u_fd, TCIFLUSH);
+    return true;
+}
+
 static ssize_t put_bytes(const unsigned char *buf, size_t len) {
     // MSG_NOSIGNAL: a gateway gone away is an EPIPE here, not a SIGPIPE that
     // takes majestic down.
@@ -353,6 +400,14 @@ static bool write_frame(const unsigned char *buf, size_t len, bool quiet) {
             done += (size_t)n;
         } else if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
             usleep(1000);
+        } else if (!u_net && n < 0 && errno == EIO && !redialled && done == 0) {
+            // Hung up (tty_reopen_locked): the frame, once, on the port opened
+            // again. Nothing of it left, so nothing is sent twice.
+            redialled = true;
+            if (!tty_reopen_locked()) {
+                errno = EIO;
+                break;
+            }
         } else if (u_net && !redialled && done == 0) {
             // Reset under us (the gateway restarted) before any of the frame
             // left: the frame, once, on a new connection. Not after part of it
@@ -473,17 +528,7 @@ static bool uart_open(void) {
     // a speed nothing set, and the lens would be spoken to at whatever the
     // tty was left at. motion.c treats the false as any failed open: it
     // retries, and owns the rate-limited log, as for the open(2) above.
-    struct termios tio;
-    memset(&tio, 0, sizeof(tio));
-    if (tcgetattr(fd, &tio) != 0) {
-        close(fd);
-        pthread_mutex_unlock(&u_mu);
-        return false;
-    }
-    cfmakeraw(&tio);
-    tio.c_cflag |= (CLOCAL | CREAD);
-    if (cfsetspeed(&tio, baud_const(speed)) != 0 ||
-        tcsetattr(fd, TCSANOW, &tio) != 0) {
+    if (!tty_line(fd, speed)) {
         close(fd);
         pthread_mutex_unlock(&u_mu);
         return false;
@@ -646,6 +691,15 @@ static void uart_close(void) {
     pthread_mutex_unlock(&u_mu);
 }
 
+// The reader saw the shared descriptor go dead (a hangup): open the port again
+// under it. A gateway is not the reader's (a lens never sits on one).
+static bool uart_revive(void) {
+    pthread_mutex_lock(&u_mu);
+    bool ok = tty_reopen_locked();
+    pthread_mutex_unlock(&u_mu);
+    return ok;
+}
+
 static int uart_fd(void) {
     pthread_mutex_lock(&u_mu);
     int fd = u_fd;
@@ -780,6 +834,7 @@ static void anjoy_close(void) {
     .has = uart_has,                         \
     .wake = uart_wake,                       \
     .fd = uart_fd,                           \
+    .revive = uart_revive,                   \
     .line = uart_line,                       \
     .derives_mag = false,                    \
     .zoom_out_bounce_ms = uart_zoom_out_bounce_ms

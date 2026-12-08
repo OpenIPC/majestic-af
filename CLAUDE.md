@@ -168,6 +168,12 @@ vtable is the seam: motion.c keeps the arbitration and reaches the wire only thr
   gear's slack leaves the lens short of that count (focus at ~33 % of best, against ~90 % with
   the bounce). The
   lens MCU reports magnification on the RX line, read by engine.c's `af_zoom_thread`.
+  On the XM boards that line is the console UART, and a getty on the console hangs the tty
+  up each time init respawns it: every write then fails with EIO and the reader's poll never
+  blocks again. A write that gets EIO, or the reader seeing POLLHUP / a read of 0, reopens
+  the port onto the same descriptor number (`tty_reopen_locked`, `Actuator.revive`). The
+  board profile should still drop the getty (`sed -i '/getty/d' /etc/inittab`); it also
+  eats the lens's replies.
   `act_anjoy` (same file, same tty and statics) is the `anjoy` protocol plus a thread
   that streams the Anjoy board's focus-statistics frame, built from
   `sdk_get_focus_zones`, under `u_mu` between the Pelco frames; it is `own_focus`

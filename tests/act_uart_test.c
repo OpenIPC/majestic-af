@@ -9,6 +9,7 @@
 #include <greatest.h>
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <netinet/in.h>
@@ -360,6 +361,91 @@ TEST the_configured_address_goes_on_the_wire(void) {
     ASSERT_EQ(9, addr);
     pty_down();
     reset_cfg();
+    PASS();
+}
+
+// A descriptor in the state a hung-up tty is left in: writes answer EIO, and
+// poll says POLLHUP. A pty slave whose master has gone is exactly that, and
+// needs no privilege (vhangup() does).
+static int dead_tty(void) {
+    int m = posix_openpt(O_RDWR | O_NOCTTY);
+    if (m < 0 || grantpt(m) || unlockpt(m)) {
+        return -1;
+    }
+    int s = open(ptsname(m), O_RDWR | O_NOCTTY | O_NONBLOCK);
+    close(m);
+    return s;
+}
+
+// Put a dead descriptor where the backend's is, as a getty restarting on the
+// console does to the port under majestic (OpenIPC/majestic-webui#783).
+static bool hang_up_port(void) {
+    int fd = act_uart.fd();
+    int dead = dead_tty();
+    if (fd < 0 || dead < 0) {
+        return false;
+    }
+    bool ok = dup2(dead, fd) == fd;
+    close(dead);
+    unsigned char b = 0;
+    return ok && write(fd, &b, 1) < 0 && errno == EIO;
+}
+
+static short port_revents(void) {
+    struct pollfd p = {.fd = act_uart.fd(), .events = POLLIN};
+    return poll(&p, 1, 0) > 0 ? p.revents : 0;
+}
+
+TEST a_port_hung_up_under_us_is_reopened_for_the_frame(void) {
+    reset_cfg();
+    ASSERT(pty_up());
+    cfg_port = slave;
+    ASSERT(act_uart.open());
+    int fd = act_uart.fd();
+    ASSERT(hang_up_port());
+    ASSERT(act_uart.emit(PTZ_TELE, 0));
+    unsigned char f[16];
+    ASSERT_EQ(8, pty_read(f, sizeof f));
+    ASSERT_MEM_EQ(((unsigned char[]){0xc5, 0x01, 0x00, 0x20, 0x00, 0x00, 0x21,
+                                     0x5c}),
+                  f, 8);
+    // The same descriptor number, the reader's copy included, and the line set
+    // up again rather than left as whoever hung it up had it.
+    ASSERT_EQ(fd, act_uart.fd());
+    ASSERT_EQ(B9600, tty_speed());
+    pty_down();
+    PASS();
+}
+
+TEST the_reader_has_a_hung_up_port_opened_again(void) {
+    reset_cfg();
+    ASSERT(pty_up());
+    cfg_port = slave;
+    ASSERT(act_uart.open());
+    ASSERT(hang_up_port());
+    ASSERT(port_revents() & POLLHUP);
+    ASSERT(act_uart.revive());
+    ASSERT_FALSE(port_revents() & POLLHUP);
+    ASSERT(act_uart.emit(PTZ_STOP, 0));
+    unsigned char f[16];
+    ASSERT_EQ(8, pty_read(f, sizeof f));
+    pty_down();
+    PASS();
+}
+
+// The port itself has gone (here its master end): nothing to reopen, so the
+// frame is reported unsent, which is what motion.c answers `unavailable` for.
+TEST a_hung_up_port_that_cannot_be_reopened_reports_the_frame_unsent(void) {
+    reset_cfg();
+    ASSERT(pty_up());
+    cfg_port = slave;
+    ASSERT(act_uart.open());
+    ASSERT(hang_up_port());
+    close(master);
+    master = -1;
+    ASSERT_FALSE(act_uart.emit(PTZ_TELE, 0));
+    ASSERT_FALSE(act_uart.revive());
+    pty_down();
     PASS();
 }
 
@@ -735,6 +821,9 @@ SUITE(act_uart_suite) {
     RUN_TEST(no_gateway_is_no_head_and_is_not_redialled_at_once);
     RUN_TEST(an_anjoy_board_with_no_statistics_does_not_focus_itself);
     RUN_TEST(an_anjoy_board_focuses_itself_only_while_the_stream_runs);
+    RUN_TEST(a_port_hung_up_under_us_is_reopened_for_the_frame);
+    RUN_TEST(the_reader_has_a_hung_up_port_opened_again);
+    RUN_TEST(a_hung_up_port_that_cannot_be_reopened_reports_the_frame_unsent);
 }
 
 GREATEST_MAIN_DEFS();

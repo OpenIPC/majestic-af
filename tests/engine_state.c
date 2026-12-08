@@ -92,6 +92,19 @@ bool motion_is_open(void) { return g_port_open != 0; }
 int g_own_focus = 0;
 bool motion_own_focus(void) { return g_own_focus != 0; }
 bool motion_wake_blob(void) { g_wake_blobs++; return true; }
+/* The reader found the descriptor dead. Reopened here as act_uart does it:
+ * a new line put on the SAME descriptor number, so the reader's copy works. */
+int g_revives = 0;
+int g_revive_ok = 0;
+bool motion_port_revive(void) {
+    g_revives++;
+    int p[2];
+    if (!g_revive_ok || g_pipe[0] < 0 || pipe(p) != 0) return false;
+    dup2(p[0], g_pipe[0]);
+    close(p[0]);
+    g_pipe[1] = p[1];
+    return true;
+}
 bool motion_start(void) { return g_port_open != 0; }
 void motion_stop_watchdog(void) {}
 void motion_reset(void) {}
@@ -585,6 +598,7 @@ TEST a_bright_flat_scene_is_not_done(void) {
     PASS();
 }
 
+<<<<<<< HEAD
 /* The Anjoy board's lone 0x51 books one pass but is not proof it is awake; a whole
  * report is, and ends the wake retries. */
 TEST a_framed_lens_is_focused_on_contact_and_woken_until_it_reports(void) {
@@ -660,6 +674,32 @@ TEST a_fed_lens_is_woken_only_until_it_answers(void) {
     af_engine_stop();
     g_own_focus = 0;
     g_actuator = "pelco-xm";
+=======
+/* A getty restarting on the console hangs the lens's tty up: from then on it
+ * polls ready and reads nothing, for good. The reader used to spin on that at
+ * full CPU; it now has the port reopened, paced, and goes quiet once it is. */
+TEST a_hung_up_port_is_reopened_not_spun_on(void) {
+    g_port_open = 1;
+    g_af_enabled = true;
+    ASSERT(motion_fd() >= 0);
+    if (g_pipe[1] >= 0) { close(g_pipe[1]); g_pipe[1] = -1; }   /* hung up */
+    g_revives = 0;
+    g_revive_ok = 0;
+    af_engine_start();
+    af_reader_ensure();   /* motion_ready() starts it on a camera; stubbed here */
+    usleep(1500 * 1000);
+    int failed = g_revives;
+    ASSERTm("the reader did not ask for the dead port back", failed >= 1);
+    ASSERTm("the reader spun on the dead port", failed <= 3);
+    g_revive_ok = 1;
+    usleep(1300 * 1000);
+    int revived = g_revives;
+    ASSERT(revived > failed);
+    usleep(1000 * 1000);
+    ASSERT_EQ_FMT(revived, g_revives, "%d");   /* live again: no more asks */
+    af_engine_stop();
+    g_revive_ok = 0;
+>>>>>>> 6b36c5a (act_uart: reopen the tty when a getty hangs it up)
     PASS();
 }
 
@@ -685,4 +725,5 @@ SUITE(engine_state_suite) {
     RUN_TEST(a_failed_pass_clears_the_saved_position);
     RUN_TEST(a_bright_flat_scene_is_not_done);
     RUN_TEST(the_landing_side_travels_with_the_position);
+    RUN_TEST(a_hung_up_port_is_reopened_not_spun_on);
 }

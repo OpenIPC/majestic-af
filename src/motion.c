@@ -599,6 +599,13 @@ int motion_fd(void) {
     return fd;
 }
 
+bool motion_port_revive(void) {
+    pthread_mutex_lock(&mo_mu);
+    bool ok = mo_open && mo_act && mo_act->revive && mo_act->revive();
+    pthread_mutex_unlock(&mo_mu);
+    return ok;
+}
+
 // Transport readiness, independent of motion_fd(): a backend can be open and
 // driving with no descriptor to share (the MS41908M SPI stepper, whose fd() is -1
 // precisely so no magnification reader starts). No side effects — it does not open.

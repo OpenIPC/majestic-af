@@ -109,6 +109,10 @@ typedef struct Actuator {
     // lens MCU's reports), or -1 when there is none. A -1 here is what keeps the
     // engine's UART zoom reader (and its wake-retry) from ever starting.
     int (*fd)(void);
+    // Optional: fd() went dead under its reader (a tty hung up by a getty on the
+    // same port). Open the port again onto the SAME descriptor number, so the
+    // reader's copy stays valid; true if it is usable again. NULL: nothing to do.
+    bool (*revive)(void);
     // Optional, for a serial transport: the port, the line speed and the
     // device address it was OPENED with, which is what the lens is being
     // spoken to at. Not the config's: those are read only at open, so after a
