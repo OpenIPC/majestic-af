@@ -135,8 +135,7 @@ static void *mock_server(void *arg) {
                 close(clients[i]);
                 if (sub_fd == clients[i]) sub_fd = -1;
                 clients[i] = clients[--nclients];
-                i--;
-                continue;
+                break;
             }
             buf[r] = '\0';
             char *save = NULL;
@@ -164,7 +163,7 @@ static void *mock_server(void *arg) {
                     sub_fd = clients[i];
                     snprintf(resp, sizeof resp,
                              "{\"version\":1,\"id\":\"%s\",\"ok\":true,\"message\":\"subscribed\"}\n", id);
-                } else if (cfg_fail_move_once && strstr(line, "\"op\":\"pantilt\"")) {
+                } else if (cfg_fail_move_once && strstr(line, "\"axis\":\"pantilt\"")) {
                     cfg_fail_move_once = false;
                     snprintf(resp, sizeof resp,
                              "{\"version\":1,\"id\":\"%s\",\"ok\":false,\"error\":\"simulated drop\"}\n", id);
@@ -355,6 +354,14 @@ TEST queue_preserves_stop_and_preempts_focus_and_avoids_move_retry(void) {
     const char *first_pt = strstr(seen_ops, "\"pantilt\"");
     ASSERT(first_pt != NULL);
     ASSERT(strstr(first_pt + 1, "\"pantilt\"") == NULL);
+    seen_ops[0] = '\0';
+    pthread_mutex_unlock(&test_mu);
+
+    /* A refused move must not wedge subsequent commands once reconnected. */
+    usleep(300000);
+    ASSERT(act_motorsd.move_steps(PTZ_LEFT, 1, 0));
+    ASSERT(wait_for_op("\"left\""));
+    pthread_mutex_lock(&test_mu);
     seen_ops[0] = '\0';
     pthread_mutex_unlock(&test_mu);
 

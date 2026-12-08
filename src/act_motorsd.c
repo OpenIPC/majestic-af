@@ -294,7 +294,6 @@ static bool execute_pending(const char *sock_path, const struct MdCmd *cmd) {
     if (rc != 0) {
         log_w("act_motorsd: move verb %d dur=%u failed: %s",
               (int)cmd->verb, dur, err[0] ? err : "unknown");
-        /* Never reissue a non-idempotent counted/continuous move after send. */
         reset_cmd_client();
         return false;
     }
@@ -422,6 +421,9 @@ static void *md_cmd_worker(void *arg) {
         pthread_mutex_unlock(&md_mu);
 
         bool ok = execute_pending(sock_path, &cmd);
+        if (!ok && !md_cmd_client) {
+            (void)ensure_cmd_client(sock_path); /* the daemon answered: reopen at once */
+        }
 
         pthread_mutex_lock(&md_mu);
         md_transport_ok = ok || md_cmd_client != NULL;
