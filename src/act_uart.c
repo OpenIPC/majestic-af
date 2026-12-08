@@ -22,6 +22,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <termios.h>
@@ -68,6 +69,18 @@ static bool u_net;
 static bool u_net_backoff;
 static long long u_net_next;
 static bool u_net_down;
+// The path the tty was opened by, whole: u_port is the capability line's copy
+// and may be cut short, and a reopen must open the same file the open did.
+static char *u_path;
+// A hung-up tty (tty_reopen_locked): said once per hangup, and after a reopen
+// that failed none is tried again before u_reopen_next (monotonic ms) -- the
+// watchdog retries an unsent stop every tick, and each try would otherwise
+// open(2) and log.
+static bool u_hung_said;
+static bool u_reopen_failed;
+static long long u_reopen_next;
+
+#define TTY_REOPEN_RETRY_MS 1000
 
 #define NET_PREFIX "tcp://"
 #define NET_CONNECT_MS 300
@@ -343,29 +356,53 @@ static bool tty_line(int fd, int speed) {
 //
 // Opened again onto the same descriptor number, so the fd() the magnification
 // reader holds stays this backend's, as net_reconnect() does for a gateway.
-// u_mu is held.
+// No flush: the hangup emptied the queue, and anything in it now is the lens
+// answering the frame just sent. u_mu is held.
 static bool tty_reopen_locked(void) {
-    if (u_net || u_fd < 0 || !u_port[0]) {
+    if (u_net || u_fd < 0 || !u_path) {
         return false;
     }
-    log_w("ptz: %s was hung up under us; reopening it. Is a getty or a login "
-          "running on the same port (the console, /etc/inittab)? It reads the "
-          "lens's replies and hangs the port up each time it restarts",
-          u_port);
-    int fd = open(u_port, O_RDWR | O_NOCTTY | O_NONBLOCK);
-    if (fd < 0) {
-        log_e("ptz: cannot reopen %s: %s", u_port, strerror(errno));
+    long long t = mono_ms();
+    if (u_reopen_failed && t < u_reopen_next) {
+        errno = EIO;
         return false;
     }
-    bool ok = tty_line(fd, u_baud) && dup2(fd, u_fd) >= 0;
+    if (!u_hung_said) {
+        log_w("ptz: %s was hung up under us; reopening it. Is a getty or a login "
+              "running on the same port (the console, /etc/inittab)? It reads the "
+              "lens's replies and hangs the port up each time it restarts",
+              u_path);
+        u_hung_said = true;
+    }
+    int fd = open(u_path, O_RDWR | O_NOCTTY | O_NONBLOCK);
+    bool ok = fd >= 0 && tty_line(fd, u_baud) && dup2(fd, u_fd) >= 0;
     int e = errno;
-    close(fd);
+    if (fd >= 0) {
+        close(fd);
+    }
     if (!ok) {
-        log_e("ptz: cannot reopen %s: %s", u_port, strerror(e));
+        if (!u_reopen_failed) {
+            log_e("ptz: cannot reopen %s: %s", u_path, strerror(e));
+        }
+        u_reopen_failed = true;
+        u_reopen_next = t + TTY_REOPEN_RETRY_MS;
+        errno = e;
         return false;
     }
-    tcflush(u_fd, TCIFLUSH);
+    if (u_reopen_failed) {
+        log_i("ptz: %s reopened", u_path);
+    }
+    u_reopen_failed = false;
+    u_hung_said = false;   // the next hangup is news again
     return true;
+}
+
+// Whether u_fd is hung up now. The reader acts on what it polled a moment ago,
+// and a frame may have reopened the port since: opening it again then would
+// only cost what the lens sent in between. u_mu is held.
+static bool tty_hung_locked(void) {
+    struct pollfd p = {.fd = u_fd, .events = 0};
+    return poll(&p, 1, 0) > 0 && (p.revents & (POLLHUP | POLLERR | POLLNVAL));
 }
 
 static ssize_t put_bytes(const unsigned char *buf, size_t len) {
@@ -564,6 +601,8 @@ static bool uart_open(void) {
     u_fd = fd;
     u_net = false;
     snprintf(u_port, sizeof u_port, "%s", port);
+    free(u_path);
+    u_path = strdup(port);   // NULL only leaves a hangup unrepaired, as before
     u_baud = ptz_baud(speed);
     u_addr = (unsigned char)addr;
     pthread_mutex_unlock(&u_mu);
@@ -683,6 +722,10 @@ static void uart_close(void) {
     u_net = false;
     u_net_backoff = false;
     u_net_down = false;
+    free(u_path);
+    u_path = NULL;
+    u_hung_said = false;
+    u_reopen_failed = false;
     if (u_dir_fd >= 0) {
         close(u_dir_fd);
         u_dir_fd = -1;
@@ -695,7 +738,7 @@ static void uart_close(void) {
 // under it. A gateway is not the reader's (a lens never sits on one).
 static bool uart_revive(void) {
     pthread_mutex_lock(&u_mu);
-    bool ok = tty_reopen_locked();
+    bool ok = !u_net && u_fd >= 0 && (!tty_hung_locked() || tty_reopen_locked());
     pthread_mutex_unlock(&u_mu);
     return ok;
 }

@@ -98,9 +98,18 @@ bool config_get_boolean(const char *path, const char *param) {
     (void)path; (void)param;
     return false;
 }
+// How many times each hangup line was logged: a port that stays unopenable
+// must not log once per watchdog tick.
+static int logs_hung, logs_cannot_reopen;
 void log_log(enum LogType level, const char *file, int line, const char *func,
              const char *fmt, ...) {
-    (void)level; (void)file; (void)line; (void)func; (void)fmt;
+    (void)level; (void)file; (void)line; (void)func;
+    if (strstr(fmt, "was hung up under us")) {
+        logs_hung++;
+    }
+    if (strstr(fmt, "cannot reopen")) {
+        logs_cannot_reopen++;
+    }
 }
 
 // ---- a pseudo-terminal for a port ----------------------------------------
@@ -190,6 +199,12 @@ TEST a_closed_port_reports_no_line(void) {
 // What the lens board would read: everything the backend has written so far.
 static int pty_read(unsigned char *buf, int n) {
     usleep(20000);
+    // Bounded: a frame that never went out is a failed assertion, not a test
+    // that hangs on a blocking read.
+    struct pollfd p = {.fd = master, .events = POLLIN};
+    if (master < 0 || poll(&p, 1, 500) <= 0) {
+        return 0;
+    }
     int got = (int)read(master, buf, (size_t)n);
     return got < 0 ? 0 : got;
 }
@@ -396,13 +411,36 @@ static short port_revents(void) {
     return poll(&p, 1, 0) > 0 ? p.revents : 0;
 }
 
+// What a getty leaves the line at: another rate, canonical, echoing.
+static bool dirty_the_line(void) {
+    int fd = open(slave, O_RDWR | O_NOCTTY | O_NONBLOCK);
+    struct termios t;
+    bool ok = fd >= 0 && tcgetattr(fd, &t) == 0;
+    if (ok) {
+        t.c_lflag |= ICANON | ECHO;
+        ok = cfsetispeed(&t, B38400) == 0 && cfsetospeed(&t, B38400) == 0 &&
+             tcsetattr(fd, TCSANOW, &t) == 0;
+    }
+    if (fd >= 0) {
+        close(fd);
+    }
+    return ok;
+}
+
+static tcflag_t tty_lflag(void) {
+    struct termios t;
+    return tcgetattr(act_uart.fd(), &t) == 0 ? t.c_lflag : (tcflag_t)-1;
+}
+
 TEST a_port_hung_up_under_us_is_reopened_for_the_frame(void) {
     reset_cfg();
     ASSERT(pty_up());
     cfg_port = slave;
     ASSERT(act_uart.open());
     int fd = act_uart.fd();
+    ASSERT(dirty_the_line());
     ASSERT(hang_up_port());
+    logs_hung = 0;
     ASSERT(act_uart.emit(PTZ_TELE, 0));
     unsigned char f[16];
     ASSERT_EQ(8, pty_read(f, sizeof f));
@@ -413,6 +451,8 @@ TEST a_port_hung_up_under_us_is_reopened_for_the_frame(void) {
     // up again rather than left as whoever hung it up had it.
     ASSERT_EQ(fd, act_uart.fd());
     ASSERT_EQ(B9600, tty_speed());
+    ASSERT_EQ(0, tty_lflag() & (ICANON | ECHO));
+    ASSERT_EQ(1, logs_hung);
     pty_down();
     PASS();
 }
@@ -433,8 +473,55 @@ TEST the_reader_has_a_hung_up_port_opened_again(void) {
     PASS();
 }
 
+// The reader acts on a hangup it polled a moment ago; a frame has reopened the
+// port since and the lens has answered it. The revive must leave that answer
+// where the reader will read it, not open the port again over it.
+TEST a_revive_after_a_frame_reopened_the_port_keeps_the_lens_answer(void) {
+    reset_cfg();
+    ASSERT(pty_up());
+    cfg_port = slave;
+    ASSERT(act_uart.open());
+    ASSERT(hang_up_port());
+    ASSERT(act_uart.emit(PTZ_TELE, 0));        // the writer repairs it
+    unsigned char f[16];
+    ASSERT_EQ(8, pty_read(f, sizeof f));
+    ASSERT_EQ(5, (int)write(master, "X3.2 ", 5));   // the lens reports
+    usleep(20000);
+    logs_hung = 0;
+    ASSERT(act_uart.revive());                  // the reader, late
+    ASSERT_EQ(0, logs_hung);
+    char got[8] = {0};
+    ASSERT_EQ(5, (int)read(act_uart.fd(), got, sizeof got));
+    ASSERT_STR_EQ("X3.2 ", got);
+    pty_down();
+    PASS();
+}
+
+// The configured path is the one reopened, however long: the capability line's
+// copy of it is cut at 127 bytes.
+TEST a_long_port_path_is_reopened_whole(void) {
+    reset_cfg();
+    ASSERT(pty_up());
+    char link[200];
+    memset(link, 'p', sizeof link - 1);
+    link[sizeof link - 1] = 0;
+    unlink(link);
+    ASSERT_EQ(0, symlink(slave, link));
+    cfg_port = link;
+    ASSERT(act_uart.open());
+    ASSERT(hang_up_port());
+    ASSERT(act_uart.emit(PTZ_TELE, 0));
+    unsigned char f[16];
+    ASSERT_EQ(8, pty_read(f, sizeof f));
+    pty_down();
+    unlink(link);
+    PASS();
+}
+
 // The port itself has gone (here its master end): nothing to reopen, so the
 // frame is reported unsent, which is what motion.c answers `unavailable` for.
+// The watchdog then retries the stop every tick: one warning, one failure, and
+// no open(2) per tick until the back-off has passed.
 TEST a_hung_up_port_that_cannot_be_reopened_reports_the_frame_unsent(void) {
     reset_cfg();
     ASSERT(pty_up());
@@ -443,8 +530,13 @@ TEST a_hung_up_port_that_cannot_be_reopened_reports_the_frame_unsent(void) {
     ASSERT(hang_up_port());
     close(master);
     master = -1;
-    ASSERT_FALSE(act_uart.emit(PTZ_TELE, 0));
+    logs_hung = logs_cannot_reopen = 0;
+    for (int i = 0; i < 20; i++) {
+        ASSERT_FALSE(act_uart.emit(PTZ_STOP, 0));
+    }
     ASSERT_FALSE(act_uart.revive());
+    ASSERT_EQ(1, logs_hung);
+    ASSERT_EQ(1, logs_cannot_reopen);
     pty_down();
     PASS();
 }
@@ -823,6 +915,8 @@ SUITE(act_uart_suite) {
     RUN_TEST(an_anjoy_board_focuses_itself_only_while_the_stream_runs);
     RUN_TEST(a_port_hung_up_under_us_is_reopened_for_the_frame);
     RUN_TEST(the_reader_has_a_hung_up_port_opened_again);
+    RUN_TEST(a_revive_after_a_frame_reopened_the_port_keeps_the_lens_answer);
+    RUN_TEST(a_long_port_path_is_reopened_whole);
     RUN_TEST(a_hung_up_port_that_cannot_be_reopened_reports_the_frame_unsent);
 }
 
