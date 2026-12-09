@@ -94,6 +94,12 @@ if(NOT CMAKE_CROSSCOMPILING)
     target_link_libraries(af2_model_test m)
     add_test(NAME af2_model COMMAND af2_model_test)
 
+    # af2's crest levels and rise bar, count by count: static in src/af2.c, so the test
+    # includes it whole and stands apart from the model.
+    add_executable(af2_levels_test tests/af2_levels.c)
+    target_include_directories(af2_levels_test PRIVATE include tests)
+    add_test(NAME af2_levels COMMAND af2_levels_test)
+
     # The af3 step-based bracket-and-return search (the MS41908M / vendor libxmaf method),
     # driven against a synthetic stepper lens with a post-move settle transient and reversal
     # backlash — the two things that defeat a naive search on this hardware. Host-native.
