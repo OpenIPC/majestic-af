@@ -151,11 +151,26 @@ static int peak_is_real(const S *s, unsigned top, unsigned floorv) {
 // changes there. The falls are the same flaw the other way: "fell 15 % from the top" is a level
 // UNDER that pedestal (85 % of 10400 is 8840, the floor 9300), so a sweep that crossed the crest
 // never saw it fall, ran its reach out and widened.
-static unsigned crest_bar(unsigned top, unsigned floorv, int raw, int span) {
-    unsigned a = (unsigned)((unsigned long long)top * (unsigned)raw / 100);
+//
+// The raw part rounds UP: `v >= crest_bar(top, ..., 93, ...)` is exactly the `v * 100 >= top * 93`
+// it replaced, and `v < crest_fall(top, ..., 85, ...)` exactly `v * 100 < top * 85` -- on a crest
+// of 31 over 9 one count is the difference between landed and not. The return's target and the
+// creep's goal were always a truncated `top * 95 / 100`, and keep that (crest_aim).
+static unsigned pct_of(unsigned top, int raw, int up) {
+    unsigned long long x = (unsigned long long)top * (unsigned)raw;
+    return (unsigned)((x + (up ? 99 : 0)) / 100);
+}
+static unsigned crest_level(unsigned top, unsigned floorv, int raw, int span, int up) {
+    unsigned a = pct_of(top, raw, up);
     if (floorv >= top) return a;
     unsigned b = floorv + (unsigned)((unsigned long long)(top - floorv) * (unsigned)span / 100);
     return a > b ? a : b;
+}
+static unsigned crest_bar(unsigned top, unsigned floorv, int raw, int span) {
+    return crest_level(top, floorv, raw, span, 1);
+}
+static unsigned crest_aim(unsigned top, unsigned floorv, int raw, int span) {
+    return crest_level(top, floorv, raw, span, 0);
 }
 // A fall: `raw` percent of the top, as before -- unless that level is at or under the floor,
 // where no reading can go (85 % of 10400 over 9300), and then `span` percent of the way up from
@@ -166,18 +181,19 @@ static unsigned crest_bar(unsigned top, unsigned floorv, int raw, int span) {
 // camera's 2 ms trace, the first sweep's floor (9880) is what lets the second see the crest it
 // crosses fall; the running minimum, a moment old, would call the first dip off the crest a fall.
 static unsigned crest_fall(unsigned top, unsigned floorv, int raw, int span) {
-    unsigned a = (unsigned)((unsigned long long)top * (unsigned)raw / 100);
+    unsigned a = pct_of(top, raw, 1);
     if (a > floorv || floorv >= top) return a;
     return floorv + (unsigned)((unsigned long long)(top - floorv) * (unsigned)span / 100);
 }
-// Each span is what its raw percentage already means on a day curve (the floor ~73 % of the top,
-// the lab at 40 ms), so the span decides only once the floor is a larger share of the top.
+// Each span is a little under what its raw percentage means on a day curve (the floor ~73 % of
+// the top, the lab at 40 ms; 93 % and 96 % there are 73.7 % and 85.0 % of the span), so by day
+// the raw level decides, and the span only once the floor is a larger share of the top.
 #define AF2_SPAN_FELL 45   // beside 85 %: a sweep past the crest has clearly fallen
 #define AF2_SPAN_CUT 63    // beside 90 %: a creep the deadline cut is still on the crest
 #define AF2_SPAN_BACK 70   // beside 92 %: the return has crested and fallen
-#define AF2_SPAN_LAND 75   // beside 93 %: the creep's "landed on it" check
+#define AF2_SPAN_LAND 70   // beside 93 %: the creep's "landed on it" check
 #define AF2_SPAN_GOOD 80   // beside 95 %: the return's target and the creep's goal
-#define AF2_SPAN_FLAT 85   // beside 96 %: flat at the top (a plateau, or still level at a sweep's end)
+#define AF2_SPAN_FLAT 80   // beside 96 %: flat at the top (a plateau, or still level at a sweep's end)
 
 // The FV-guided return stops on a READING, and on the 85H50AI a reading is late: the board takes
 // 60-180 ms to act on a command and the statistic shows the lens ~80 ms back, so the lens goes
@@ -226,7 +242,7 @@ static unsigned creep_onto_crest(S *s, unsigned crest, unsigned r_stop, int ret_
     // chased it for its whole budget, 15-20 s passes, and ended on the same step.
     unsigned still = (unsigned)((long)s->best_still * 95 / 100);
     if (v >= crest_bar(crest, s->floor_v, 93, AF2_SPAN_LAND) && v >= still) return v; // landed on it
-    unsigned good = crest_bar(crest, s->floor_v, 95, AF2_SPAN_GOOD);
+    unsigned good = crest_aim(crest, s->floor_v, 95, AF2_SPAN_GOOD);
     if (good < still) good = still;
     // Carried over the crest (FV settled below the reading the return stopped on): it is behind.
     int c = (behind || (long)v * 100 < (long)r_stop * 97) ? -ret_dir : ret_dir;
@@ -418,7 +434,7 @@ static unsigned sweep_to_crest(S *s, int dir, long blind_ms, long budget_ms) {
         // over the crest and down the far flank instead. Stopping on the RISING
         // flank a few percent short of the crest costs a sliver of sharpness;
         // missing the bar cost thirty percent of it.
-        unsigned target = crest_bar(top, s->seen_floor, 95, AF2_SPAN_GOOD);
+        unsigned target = crest_aim(top, s->seen_floor, 95, AF2_SPAN_GOOD);
         motor(s, -dir);
         long rlimit = now(s) + back + 1000 + 1500;   // bound: overshoot + worst slack + margin
         // The absolute threshold cannot be the only way out of this loop, and

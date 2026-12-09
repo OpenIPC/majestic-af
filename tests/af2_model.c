@@ -457,8 +457,8 @@ TEST lands_through_the_rig_delays(void) {
  * And the crest must be found where it is, in the short window: the floor is mostly a steady
  * pedestal, so an eighth of it is a bar the real crest barely clears (1170 over 9880 on the
  * camera, against 1235), while the reading jitters by 0.3-0.4 % stopped. At the measured jitter
- * (and still at 1 %) the crest must be found and landed on; one that is not found must be said
- * so, with the lens left where the board put it. */
+ * (and still at 1 %) every one of these crests must be FOUND and landed on: a pass that keeps a
+ * sharp lens but reports no crest is a `failed` on the camera, and is not counted as a landing. */
 TEST lands_on_a_crest_over_a_noise_pedestal(void) {
     const double floors[] = {9300, 9300, 9000, 9300};
     const double peaks[] = {11100, 10400, 10000, 10400};
@@ -476,8 +476,7 @@ TEST lands_on_a_crest_over_a_noise_pedestal(void) {
             AfParams p = defaults(); p.budget_ms = 90000;   /* the engine's */
             p.in_start_fv = io_fv(&l);
             double f = run(&l, &p);
-            int moved_off = !p.out_found_crest && fabs(l.pos) > l.backlash + 50;   /* the start is pos 0 */
-            if (moved_off || f < 0.80) {
+            if (!p.out_found_crest || f < 0.80) {
                 static char msg[200];
                 snprintf(msg, sizeof msg,
                          "pedestal %.0f crest %.0f at %.0f width %.0f board %+d: crest=%d "
