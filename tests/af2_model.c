@@ -447,6 +447,51 @@ TEST lands_through_the_rig_delays(void) {
     PASS();
 }
 
+/* At night with the exposure capped short (OpenIPC/majestic-webui#783: isp.exposure 2 ms, ISO
+ * ~13000), the statistic rides on a pedestal of sensor noise: measured on the lab's 85H50AI at
+ * x4.4, FV ~9300 a second off focus and ~11100 on it, against 3200 and 4360 at 40 ms. 95 % of
+ * the crest in raw FV is then only ~66 % of the way up from the pedestal: a pass that stopped
+ * there parked the lens ~900 ms of drive off focus and reported `done`, even from a start ON
+ * the crest. The landing must be judged by the crest's height above the floor, not by raw FV.
+ * A crest too shallow to clear the crest bar at all (10000 over 9000) may go unfound: then the
+ * pass must say so and leave the lens where the board put it, not park it somewhere else. */
+TEST lands_on_a_crest_over_a_noise_pedestal(void) {
+    const double floors[] = {9300, 9300, 9000};
+    const double peaks[] = {11100, 10400, 10000};
+    double offs[] = {-600, -300, 0, 300, 600};
+    double widths[] = {450, 700};
+    for (unsigned i = 0; i < 3; i++) {
+        int n = 0; double sum = 0;
+        for (unsigned w = 0; w < 2; w++)
+        for (unsigned o = 0; o < 5; o++)
+        for (int d = -1; d <= 1; d += 2) {
+            Lens l = lagged(lens(offs[o], widths[w], 550, d,
+                                 0x9ed5u ^ (unsigned)(i * 977 + w * 131 + o * 17 + d + 1)));
+            l.floor = floors[i]; l.peak_h = peaks[i];
+            AfParams p = defaults(); p.budget_ms = 90000;   /* the engine's */
+            p.in_start_fv = io_fv(&l);
+            double f = run(&l, &p);
+            int moved_off = !p.out_found_crest && fabs(l.pos) > l.backlash + 50;   /* the start is pos 0 */
+            if (moved_off || f < 0.80) {
+                static char msg[200];
+                snprintf(msg, sizeof msg,
+                         "pedestal %.0f crest %.0f at %.0f width %.0f board %+d: crest=%d "
+                         "window=%d land=%.0f%% (at %.0f)",
+                         floors[i], peaks[i], offs[o], widths[w], d, p.out_found_crest,
+                         p.out_window, f * 100, l.pos - l.peak);
+                FAILm(msg);
+            }
+            n++; sum += f;
+        }
+        if (sum / n < 0.93) {
+            static char msg[120];
+            snprintf(msg, sizeof msg, "pedestal %.0f: mean landing %.1f%%", floors[i], 100 * sum / n);
+            FAILm(msg);
+        }
+    }
+    PASS();
+}
+
 SUITE(af2_suite) {
     RUN_TEST(lands_after_the_boards_tracking);
     RUN_TEST(widens_for_a_crest_outside_the_window);
@@ -461,5 +506,6 @@ SUITE(af2_suite) {
     RUN_TEST(a_broad_crest_just_past_the_window_is_followed);
     RUN_TEST(a_cancel_stops_the_pass);
     RUN_TEST(lands_through_the_rig_delays);
+    RUN_TEST(lands_on_a_crest_over_a_noise_pedestal);
 }
 

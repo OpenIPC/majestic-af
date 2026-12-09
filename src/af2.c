@@ -22,6 +22,7 @@ typedef struct {
     unsigned start_v; // FV the last sweep started on
     unsigned base_v;  // nonzero: the sweep continues one that climbed from here; a rise counts from it
     unsigned crest_v; // the last sweep's top, capped at its higher neighbour (a lone spike filtered)
+    unsigned floor_v; // the last sweep's floor: what the crest's height is measured from
     unsigned best_still; // the highest FV this pass has measured with the lens stopped (fv_med)
     int cut;        // the pass deadline cut a creep short of the crest
     long pos;       // dead-reckoned focus position, ms of FAR travel from where the pass began
@@ -113,6 +114,29 @@ static int peak_is_real(unsigned top, unsigned floorv) {
     return rise >= bar;
 }
 
+// "On the crest" as a reading at least this high: `raw` percent of the top, and never less than
+// `span` percent of the way up from the floor the sweep found to the top.
+//
+// A percentage of raw FV is only a percentage of sharpness when the floor is small next to the
+// top. At night with the exposure capped short, it is not: the sensor's noise adds a pedestal to
+// every reading. Measured on the lab's 85H50AI at x4.4, ISO ~13000 (isp.exposure 2 ms,
+// OpenIPC/majestic-webui#783): ~9300 a second off focus, ~11100 on it. 95 % of that top is
+// only 66 % of the way up from the pedestal, so the return stopped down the flank, the creep
+// counted it as landed, and the pass reported `done` with the lens ~900 ms of drive off focus,
+// 3 times out of 3, even from a start on the crest. By day the raw percentage is the stricter
+// of the two (3200 under 4360 at 40 ms: 95 % of the top is 81 % of the span), so nothing
+// changes there.
+static unsigned crest_bar(unsigned top, unsigned floorv, int raw, int span) {
+    unsigned a = (unsigned)((unsigned long long)top * (unsigned)raw / 100);
+    if (floorv >= top) return a;
+    unsigned b = floorv + (unsigned)((unsigned long long)(top - floorv) * (unsigned)span / 100);
+    return a > b ? a : b;
+}
+// Each span is what its raw percentage already means on that day curve, so the span takes
+// over only once the floor is a larger share of the top than it is by day.
+#define AF2_SPAN_LAND 75   // beside 93 %: the creep's "landed on it" check
+#define AF2_SPAN_GOOD 80   // beside 95 %: the return's target and the creep's goal
+
 // The FV-guided return stops on a READING, and on the 85H50AI a reading is late: the board takes
 // 60-180 ms to act on a command and the statistic shows the lens ~80 ms back, so the lens goes
 // on 100-250 ms past wherever a reading said stop -- varying from one stop to the next. At the
@@ -159,8 +183,8 @@ static unsigned creep_onto_crest(S *s, unsigned crest, unsigned r_stop, int ret_
     // command drops it onto a step anyway (a 20 ms pulse: -17 %). A creep told to reach it
     // chased it for its whole budget, 15-20 s passes, and ended on the same step.
     unsigned still = (unsigned)((long)s->best_still * 95 / 100);
-    if ((long)v * 100 >= (long)crest * 93 && v >= still) return v; // landed on it
-    unsigned good = (unsigned)((long)crest * 95 / 100);
+    if (v >= crest_bar(crest, s->floor_v, 93, AF2_SPAN_LAND) && v >= still) return v; // landed on it
+    unsigned good = crest_bar(crest, s->floor_v, 95, AF2_SPAN_GOOD);
     if (good < still) good = still;
     // Carried over the crest (FV settled below the reading the return stopped on): it is behind.
     int c = (behind || (long)v * 100 < (long)r_stop * 97) ? -ret_dir : ret_dir;
@@ -342,7 +366,7 @@ static unsigned sweep_to_crest(S *s, int dir, long blind_ms, long budget_ms) {
         // over the crest and down the far flank instead. Stopping on the RISING
         // flank a few percent short of the crest costs a sliver of sharpness;
         // missing the bar cost thirty percent of it.
-        unsigned target = (unsigned)((long)top * 95 / 100);
+        unsigned target = crest_bar(top, floor, 95, AF2_SPAN_GOOD);
         motor(s, -dir);
         long rlimit = now(s) + back + 1000 + 1500;   // bound: overshoot + worst slack + margin
         // The absolute threshold cannot be the only way out of this loop, and
@@ -401,6 +425,7 @@ static unsigned sweep_to_crest(S *s, int dir, long blind_ms, long budget_ms) {
         // A return that ran to its limit without either exit went past the crest: it is behind.
         if (!cancelled(s) && (returned || now(s) < s->deadline)) {
             unsigned ref = s->crest_v ? s->crest_v : top;
+            s->floor_v = floor;
             s->cut = 0;
             unsigned v = creep_onto_crest(s, ref, rlast, -dir, behind || !returned);
             // The pass ran out of time before the creep could land: the crest was seen, but the
