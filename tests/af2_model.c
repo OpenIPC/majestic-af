@@ -36,6 +36,7 @@ typedef struct {
                             * on an 85H50AI, under the return's 95 % target, so the fall
                             * detector is the only thing left to stop the return. */
     long jitter;           /* every sleep overshoots by this much, as msleep does on the camera */
+    double noise;          /* each reading is off by up to this fraction either way (0: 1 %) */
     unsigned rng;
     int reversals, last_nz;   /* motor direction reversals this pass -- the JOURNEY (no hunting) */
     long cmd_lag, cmd_jit;    /* a command takes effect cmd_lag + [0, cmd_jit) ms after it is sent */
@@ -128,7 +129,7 @@ static unsigned io_fv(void *c) {
     }
     double v = l->floor + (l->peak_h - l->floor) * seen;
     if (l->rev_pen > 0 && l->reversals >= 1) v *= (1.0 - l->rev_pen);
-    v *= (1.0 + 0.01 * (lr(l) - 0.5) * 2.0);
+    v *= (1.0 + (l->noise > 0 ? l->noise : 0.01) * (lr(l) - 0.5) * 2.0);
     if (v < 1) v = 1;
     return (unsigned)(v + 0.5);
 }
@@ -453,21 +454,25 @@ TEST lands_through_the_rig_delays(void) {
  * the crest in raw FV is then only ~66 % of the way up from the pedestal: a pass that stopped
  * there parked the lens ~900 ms of drive off focus and reported `done`, even from a start ON
  * the crest. The landing must be judged by the crest's height above the floor, not by raw FV.
- * A crest too shallow to clear the crest bar at all (10000 over 9000) may go unfound: then the
- * pass must say so and leave the lens where the board put it, not park it somewhere else. */
+ * And the crest must be found where it is, in the short window: the floor is mostly a steady
+ * pedestal, so an eighth of it is a bar the real crest barely clears (1170 over 9880 on the
+ * camera, against 1235), while the reading jitters by 0.3-0.4 % stopped. At the measured jitter
+ * (and still at 1 %) the crest must be found and landed on; one that is not found must be said
+ * so, with the lens left where the board put it. */
 TEST lands_on_a_crest_over_a_noise_pedestal(void) {
-    const double floors[] = {9300, 9300, 9000};
-    const double peaks[] = {11100, 10400, 10000};
+    const double floors[] = {9300, 9300, 9000, 9300};
+    const double peaks[] = {11100, 10400, 10000, 10400};
+    const double noise[] = {0.004, 0.004, 0.004, 0.01};
     double offs[] = {-600, -300, 0, 300, 600};
     double widths[] = {450, 700};
-    for (unsigned i = 0; i < 3; i++) {
-        int n = 0; double sum = 0;
+    for (unsigned i = 0; i < 4; i++) {
+        int n = 0, wide = 0; double sum = 0;
         for (unsigned w = 0; w < 2; w++)
         for (unsigned o = 0; o < 5; o++)
         for (int d = -1; d <= 1; d += 2) {
             Lens l = lagged(lens(offs[o], widths[w], 550, d,
                                  0x9ed5u ^ (unsigned)(i * 977 + w * 131 + o * 17 + d + 1)));
-            l.floor = floors[i]; l.peak_h = peaks[i];
+            l.floor = floors[i]; l.peak_h = peaks[i]; l.noise = noise[i];
             AfParams p = defaults(); p.budget_ms = 90000;   /* the engine's */
             p.in_start_fv = io_fv(&l);
             double f = run(&l, &p);
@@ -481,11 +486,15 @@ TEST lands_on_a_crest_over_a_noise_pedestal(void) {
                          p.out_window, f * 100, l.pos - l.peak);
                 FAILm(msg);
             }
-            n++; sum += f;
+            n++; sum += f; wide += p.out_window == 2;
         }
-        if (sum / n < 0.93) {
-            static char msg[120];
-            snprintf(msg, sizeof msg, "pedestal %.0f: mean landing %.1f%%", floors[i], 100 * sum / n);
+        /* At the measured jitter, the window finds it nearly always (a crest at the window's
+         * far edge, seen from the side the board's slack hides, may still need the wide one). */
+        if (sum / n < 0.93 || (noise[i] < 0.01 && wide * 4 > n)) {
+            static char msg[160];
+            snprintf(msg, sizeof msg, "pedestal %.0f crest %.0f noise %.1f%%: mean landing %.1f%%, "
+                     "%d of %d passes widened", floors[i], peaks[i], noise[i] * 100, 100 * sum / n,
+                     wide, n);
             FAILm(msg);
         }
     }

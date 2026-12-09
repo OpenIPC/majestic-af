@@ -22,7 +22,10 @@ typedef struct {
     unsigned start_v; // FV the last sweep started on
     unsigned base_v;  // nonzero: the sweep continues one that climbed from here; a rise counts from it
     unsigned crest_v; // the last sweep's top, capped at its higher neighbour (a lone spike filtered)
-    unsigned floor_v; // the last sweep's floor: what the crest's height is measured from
+    unsigned floor_v; // the pass's floor when the creep began: what the crest's height is measured from
+    unsigned seen_floor; // the lowest FV the pass's sweeps have reached; 0 = none finished yet
+    unsigned jitter;  // spread of the stopped reads the pass began with; 0 = not measured
+    unsigned med_spread; // spread (max - min) of the last fv_med's reads
     unsigned best_still; // the highest FV this pass has measured with the lens stopped (fv_med)
     int cut;        // the pass deadline cut a creep short of the crest
     long pos;       // dead-reckoned focus position, ms of FAR travel from where the pass began
@@ -49,6 +52,7 @@ static unsigned fv_med(S *s) {
         a[j + 1] = x;
     }
     unsigned m = a[n / 2];
+    s->med_spread = a[n - 1] - a[0];
     if (m > s->peak_seen) s->peak_seen = m;
     if (m > s->best_still) s->best_still = m;
     s->p->out_steps++;
@@ -103,19 +107,38 @@ static void drive_focus(S *s, long signed_ms) {
 // absolute guard underneath it so the integer quantisation at the very bottom
 // (values of 2..9) cannot pass on its own. An eighth is wide enough for the
 // shallow wide-angle crest measured on this lens (13018 over 10914 inside the
-// sweep window) and tight enough to reject the few-percent jitter of a
-// high-gain night frame.
+// sweep window).
+//
+// But the floor is not only the defocused scene. At night with the exposure capped
+// short it is mostly sensor noise (OpenIPC/majestic-webui#783, the lab's 85H50AI at
+// x4.4, isp.exposure 2 ms, ISO ~13000): FV ~9300 a second off focus and ~11100 on
+// it, so an eighth of the floor asked for a rise the real crest barely had -- 1170
+// over 9880 inside the window, under a bar of 1235 -- and every pass widened to the
+// 4 s window. Yet the reading hardly jitters there: six stopped frames spread
+// 30-40 counts (0.3-0.4 %), no more than by day (0.2-0.6 %). The pedestal is large
+// and steady, so it is the jitter, not the floor, that a noise peak has to beat.
+// Where the pass measured it (the stopped reads it began with), the bar comes down
+// to AF2_JITTER_K times that spread, never under a sixteenth of the floor -- the bar
+// every other "real rise" test in this file already uses. After a zoom the board
+// may still be moving focus, nothing stopped was read, and the eighth stands.
 #define AF2_RISE_MIN 8
-static int peak_is_real(unsigned top, unsigned floorv) {
+#define AF2_JITTER_K 4
+static int peak_is_real(const S *s, unsigned top, unsigned floorv) {
     if (top <= floorv) return 0;
     unsigned rise = top - floorv;
     unsigned bar = floorv >> 3;
+    if (s->jitter) {
+        unsigned long long j = (unsigned long long)s->jitter * AF2_JITTER_K;
+        unsigned lo = floorv >> 4;
+        unsigned nb = j > lo ? (j < bar ? (unsigned)j : bar) : lo;
+        bar = nb;
+    }
     if (bar < AF2_RISE_MIN) bar = AF2_RISE_MIN;
     return rise >= bar;
 }
 
-// "On the crest" as a reading at least this high: `raw` percent of the top, and never less than
-// `span` percent of the way up from the floor the sweep found to the top.
+// A level near the top: `raw` percent of it, and never less than `span` percent of the way up
+// to it from the floor -- the lowest FV the pass has reached (S.seen_floor).
 //
 // A percentage of raw FV is only a percentage of sharpness when the floor is small next to the
 // top. At night with the exposure capped short, it is not: the sensor's noise adds a pedestal to
@@ -125,17 +148,36 @@ static int peak_is_real(unsigned top, unsigned floorv) {
 // counted it as landed, and the pass reported `done` with the lens ~900 ms of drive off focus,
 // 3 times out of 3, even from a start on the crest. By day the raw percentage is the stricter
 // of the two (3200 under 4360 at 40 ms: 95 % of the top is 81 % of the span), so nothing
-// changes there.
+// changes there. The falls are the same flaw the other way: "fell 15 % from the top" is a level
+// UNDER that pedestal (85 % of 10400 is 8840, the floor 9300), so a sweep that crossed the crest
+// never saw it fall, ran its reach out and widened.
 static unsigned crest_bar(unsigned top, unsigned floorv, int raw, int span) {
     unsigned a = (unsigned)((unsigned long long)top * (unsigned)raw / 100);
     if (floorv >= top) return a;
     unsigned b = floorv + (unsigned)((unsigned long long)(top - floorv) * (unsigned)span / 100);
     return a > b ? a : b;
 }
-// Each span is what its raw percentage already means on that day curve, so the span takes
-// over only once the floor is a larger share of the top than it is by day.
+// A fall: `raw` percent of the top, as before -- unless that level is at or under the floor,
+// where no reading can go (85 % of 10400 over 9300), and then `span` percent of the way up from
+// the floor. Not the larger of the two, as near the top: only a floor FV has really been seen to
+// sit at says where the bottom is, and a sweep still falling has not found it yet. So a sweep
+// judges a fall during its run by the floor of the sweeps BEFORE it (a first sweep has none and
+// keeps the raw 85 %), and judges it again at its end by its own (see sweep_to_crest). On the
+// camera's 2 ms trace, the first sweep's floor (9880) is what lets the second see the crest it
+// crosses fall; the running minimum, a moment old, would call the first dip off the crest a fall.
+static unsigned crest_fall(unsigned top, unsigned floorv, int raw, int span) {
+    unsigned a = (unsigned)((unsigned long long)top * (unsigned)raw / 100);
+    if (a > floorv || floorv >= top) return a;
+    return floorv + (unsigned)((unsigned long long)(top - floorv) * (unsigned)span / 100);
+}
+// Each span is what its raw percentage already means on a day curve (the floor ~73 % of the top,
+// the lab at 40 ms), so the span decides only once the floor is a larger share of the top.
+#define AF2_SPAN_FELL 45   // beside 85 %: a sweep past the crest has clearly fallen
+#define AF2_SPAN_CUT 63    // beside 90 %: a creep the deadline cut is still on the crest
+#define AF2_SPAN_BACK 70   // beside 92 %: the return has crested and fallen
 #define AF2_SPAN_LAND 75   // beside 93 %: the creep's "landed on it" check
 #define AF2_SPAN_GOOD 80   // beside 95 %: the return's target and the creep's goal
+#define AF2_SPAN_FLAT 85   // beside 96 %: flat at the top (a plateau, or still level at a sweep's end)
 
 // The FV-guided return stops on a READING, and on the 85H50AI a reading is late: the board takes
 // 60-180 ms to act on a command and the statistic shows the lens ~80 ms back, so the lens goes
@@ -293,12 +335,12 @@ static unsigned sweep_to_crest(S *s, int dir, long blind_ms, long budget_ms) {
             long moved = on - extra; if (moved < 0) moved = 0;
             s->p->trace(s->p->trace_ctx, start + (long)dir * moved, v);
         }
-        if (peak_is_real(top, floor)) {              // a real peak (not integer-floor noise) exists
+        if (peak_is_real(s, top, floor)) {           // a real peak (not integer-floor noise) exists
             rose = 1;
             s->crest = 1;
         }
         if (v > top) { top = v; top_on = on; top_at = nsamp; plateau = 0; top_prev = pv; top_next = 0; }
-        else if (rose && (long)v * 100 < (long)top * 85) {
+        else if (rose && v < crest_fall(top, s->seen_floor, 85, AF2_SPAN_FELL)) {
             // Crested and clearly fell: the crest is behind us -- inside the window, unless FV
             // has only ever fallen from the first sample, which says the crest lies back past
             // the edge the sweep started from. Stop; the return below lands
@@ -317,7 +359,7 @@ static unsigned sweep_to_crest(S *s, int dir, long blind_ms, long budget_ms) {
             s->fell_first = !rose_real;
             broke = 1;
             break;
-        } else if (rose && (long)v * 100 >= (long)top * 96) {
+        } else if (rose && v >= crest_bar(top, s->seen_floor, 96, AF2_SPAN_FLAT)) {
             // FV flat at the top, not climbing: EITHER the sweep has run into an end stop (the
             // lens clamps there and FV goes flat forever)
             // OR this is just a flat SHOULDER on the way to a higher crest further along (a wide
@@ -334,11 +376,21 @@ static unsigned sweep_to_crest(S *s, int dir, long blind_ms, long budget_ms) {
         unsigned bar = start_v >> 4;
         if (bar < AF2_RISE_MIN) bar = AF2_RISE_MIN;
         int rose_real = top_at > 1 && top >= start_v + bar;
-        s->rising_end = !broke && !cancelled(s) && rose_real && (long)last * 100 >= (long)top * 96;
+        // The pass's floor now counts this sweep too: every level below measures from it.
+        if (!s->seen_floor || floor < s->seen_floor) s->seen_floor = floor;
+        unsigned flat = crest_bar(top, s->seen_floor, 96, AF2_SPAN_FLAT);
+        s->rising_end = !broke && !cancelled(s) && rose_real && last >= flat;
+        // Ran its reach out with FV only falling, never under the raw 85 %: over a pedestal that
+        // level is under the floor (85 % of 11000 over 9300), and a first sweep has no earlier
+        // floor to judge by. Its own floor is one now -- the whole sweep's, not a reading it was
+        // passing through -- so judge the fall by it here, as the break would have.
+        if (!broke && !cancelled(s) && !rose_real && peak_is_real(s, top, floor) &&
+            last < crest_fall(top, floor, 85, AF2_SPAN_FELL))
+            s->fell_first = 1;
         // Out of reach past a broad crest: FV climbed for real, then eased off without the 15 %
         // fall that breaks a sweep (the wide end's crest is that broad). The crest is behind,
         // inside what this sweep covered; the return below lands on it.
-        if (!broke && !cancelled(s) && rose_real && s->crest && (long)last * 100 < (long)top * 96)
+        if (!broke && !cancelled(s) && rose_real && s->crest && last < flat)
             s->inside = 1;
         // The crest's FV with a lone bright frame filtered out: the top, capped at the higher of
         // its neighbours (a real crest is broader than one frame).
@@ -359,14 +411,14 @@ static unsigned sweep_to_crest(S *s, int dir, long blind_ms, long budget_ms) {
     // no counted distance and no overshoot. The reversal slack (FV flat at the stop value) sits
     // well below the crest, so it can't trip the stop early.
     long back = on - top_on;                         // motion travelled past the crest
-    if (back > 0 && peak_is_real(top, floor)) {
+    if (back > 0 && peak_is_real(s, top, floor)) {
         // 95%, not 98%. The threshold is a fraction of a peak measured on the
         // FORWARD sweep, and the same crest reads lower coming back: traced at
         // 96.7% on an 85H50AI, which slipped under a 98% bar and sent the lens
         // over the crest and down the far flank instead. Stopping on the RISING
         // flank a few percent short of the crest costs a sliver of sharpness;
         // missing the bar cost thirty percent of it.
-        unsigned target = crest_bar(top, floor, 95, AF2_SPAN_GOOD);
+        unsigned target = crest_bar(top, s->seen_floor, 95, AF2_SPAN_GOOD);
         motor(s, -dir);
         long rlimit = now(s) + back + 1000 + 1500;   // bound: overshoot + worst slack + margin
         // The absolute threshold cannot be the only way out of this loop, and
@@ -405,7 +457,7 @@ static unsigned sweep_to_crest(S *s, int dir, long blind_ms, long budget_ms) {
                 if (rtop >= rmin + bar) back_rose = 1;
             }
             if (v >= target) { returned = 1; break; }   // climbed back onto the crest — stop here
-            if (back_rose && (long)v * 100 < (long)rtop * 92) {
+            if (back_rose && v < crest_fall(rtop, s->seen_floor, 92, AF2_SPAN_BACK)) {
                 returned = 1;                        // crested on the way back; it is behind us
                 behind = 1;
                 break;
@@ -425,12 +477,13 @@ static unsigned sweep_to_crest(S *s, int dir, long blind_ms, long budget_ms) {
         // A return that ran to its limit without either exit went past the crest: it is behind.
         if (!cancelled(s) && (returned || now(s) < s->deadline)) {
             unsigned ref = s->crest_v ? s->crest_v : top;
-            s->floor_v = floor;
+            s->floor_v = s->seen_floor;
             s->cut = 0;
             unsigned v = creep_onto_crest(s, ref, rlast, -dir, behind || !returned);
             // The pass ran out of time before the creep could land: the crest was seen, but the
             // lens is not on it, and the pass must not report that it is.
-            if (s->cut && !cancelled(s) && (long)v * 100 < (long)ref * 90) s->inside = s->fell_first = 0;
+            if (s->cut && !cancelled(s) && v < crest_fall(ref, s->seen_floor, 90, AF2_SPAN_CUT))
+                s->inside = s->fell_first = 0;
             return v;
         }
     }
@@ -456,6 +509,7 @@ unsigned af2_run(AfIO *io, AfParams *p) {
         // Where the pass begins, as a stopped reading to end no worse than: the lower of the
         // caller's and a median of our own, so one glint in either cannot raise the bar.
         unsigned m = fv_med(&s);
+        s.jitter = s.med_spread ? s.med_spread : 1;   // stopped and steady: measured
         s.best_still = m < p->in_start_fv ? m : p->in_start_fv;
     }
     p->out_window = 0;
