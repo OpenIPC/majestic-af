@@ -128,7 +128,8 @@ bool motion_start(void) { return g_port_open != 0; }
 void motion_stop_watchdog(void) {}
 void motion_reset(void) {}
 void motion_close(void) { g_port_open = 0; }
-bool motion_engine_drive(int d) { (void)d; return g_port_open != 0; }
+int g_drives = 0;   /* focus drives and stops a pass sent; read it after af_engine_stop() */
+bool motion_engine_drive(int d) { (void)d; g_drives++; return g_port_open != 0; }
 bool motion_can_pulse_focus(void) { return false; }
 long motion_engine_pulse(int d, long ms) { (void)d; (void)ms; return -1; }
 long motion_idle_ms(void) { return 10000; }
@@ -653,37 +654,33 @@ TEST a_framed_lens_is_focused_on_contact_and_woken_until_it_reports(void) {
     PASS();
 }
 
-/* A pan/tilt head has no focus to move, and a pass ends in a stop, which on a
- * gpiostep head cancels the homing seek: a camera that started in the dark went to
- * night mode mid-seek, and its head then stayed still until majestic restarted. */
-TEST a_head_with_no_lens_books_no_daynight_pass(void) {
+/* A pass on a head with no lens sends the motor nothing, its trailing stop included: on a
+ * gpiostep head that stop cancels the homing seek. A camera started in the dark went to night
+ * mode mid-seek, and its head then stayed still until majestic restarted. */
+static int daynight_drives(int no_lens, int open_when_booked) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    long later = ts.tv_sec * 1000L + 60000;
     g_af_enabled = true;
-    g_port_open = 1;
+    g_no_lens = no_lens;
+    g_port_open = open_when_booked;
     af_engine_start();
-
-    g_no_lens = 1;
-    const char *head = af_book_daynight();
-    bool head_ran = af_book_tick(later);
-
+    af_book_daynight();
+    g_port_open = 1;   /* a port shut when the light changed has opened since */
+    g_drives = 0;
+    bool ran = af_book_tick(ts.tv_sec * 1000L + 60000);
+    for (int i = 0; i < 100 && !strncmp(af_status(), "running", 7); i++) usleep(20000);
+    af_engine_stop();   /* joins the pass */
     g_no_lens = 0;
-    const char *lens = af_book_daynight();
-    bool lens_ran = af_book_tick(later);
+    return ran ? g_drives : -1;
+}
 
-    af_engine_stop();   /* joins any pass before anything is judged */
-    af_engine_start();
-    g_port_open = 0;    /* a lens whose port has yet to open is still booked */
-    const char *shut = af_book_daynight();
-    af_engine_stop();
-    af_book_tick(later);   /* spends that booking: a stopped engine starts nothing */
-
-    ASSERT_STR_EQ("unavailable", head);
-    ASSERT_FALSEm("a head with no lens ran a focus pass", head_ran);
-    ASSERT_STR_EQ("booked", lens);
-    ASSERTm("a lens was not refocused after day/night", lens_ran);
-    ASSERT_STR_EQ("booked", shut);
+TEST a_head_with_no_lens_is_sent_nothing_by_a_pass(void) {
+    int lens = daynight_drives(0, 1);
+    int head = daynight_drives(1, 1);
+    int late = daynight_drives(1, 0);
+    ASSERTm("a lens was not refocused after day/night", lens > 0);
+    ASSERT_EQ_FMT(0, head, "%d");
+    ASSERT_EQ_FMT(0, late, "%d");
     PASS();
 }
 
@@ -761,7 +758,7 @@ SUITE(engine_state_suite) {
     RUN_TEST(status_ready_when_open_without_a_descriptor);
     RUN_TEST(trigger_refuses_when_there_is_no_motor);
     RUN_TEST(a_framed_lens_is_focused_on_contact_and_woken_until_it_reports);
-    RUN_TEST(a_head_with_no_lens_books_no_daynight_pass);
+    RUN_TEST(a_head_with_no_lens_is_sent_nothing_by_a_pass);
     RUN_TEST(a_lens_that_focuses_itself_books_no_pass_on_contact);
     RUN_TEST(a_fed_lens_is_woken_only_until_it_answers);
     RUN_TEST(focus_position_survives_a_restart);
