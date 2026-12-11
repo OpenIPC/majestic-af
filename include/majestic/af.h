@@ -29,7 +29,8 @@ int af_cancel_pass(void);
 
 // The core switched day/night: book a pass once exposure has settled on the new light
 // (the after-zoom booking's rules: not in focusMode manual, and a manual focus first
-// cancels it). Returns "booked" or "manual".
+// cancels it). Returns "booked", "manual", or "unavailable" where there is no lens to
+// focus (a pan/tilt head).
 const char *af_book_daynight(void);
 
 /* "running", the last pass's one-line result, or -- while the focus port is
