@@ -1318,6 +1318,13 @@ static void af_run_one_pass(bool settle) {
         af_set_result("failed: focus port is not open");
         return;
     }
+    // af_trigger()'s rule, for the passes nobody asked for (after day/night, zoom, pan/tilt):
+    // a pan/tilt head has no focus to move. Return rather than goto out: the stop there would
+    // cancel the homing seek of a head (gpiostep) that has just started, and a head that did
+    // not finish homing refuses every move until majestic restarts.
+    if (!motion_can_focus()) {
+        return;
+    }
 
     unsigned before = 0;
     if (!fv_sample(&before)) {
@@ -1867,14 +1874,6 @@ void af_book_after_pt(long at_ms, unsigned gen) {
 const char *af_book_daynight(void) {
     if (!af_refocus_after_zoom()) {
         return "manual";
-    }
-    // af_trigger()'s rule: a pan/tilt head has no focus to move. It matters more here, with
-    // nobody asking for the pass: every pass ends in a stop, and a stop cancels the homing seek
-    // of a head (gpiostep) that has just started. A camera started in the dark goes to night
-    // mode during that seek, and its head then refused every move until majestic restarted.
-    // Only once the port is open: a lens that opens late still gets its pass.
-    if (motion_ready() && !motion_can_focus()) {
-        return "unavailable";
     }
     pthread_mutex_lock(&af_mu);
     af_book_at = now_ms() + AF_DAYNIGHT_MS;
