@@ -80,6 +80,13 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   fast `pan_delay_us` / `tilt_delay_us` let the head run. A move's speed (the
   core's `ptz` command `<verb>:<ms>:<speed>`, 1-100 % of that top rate) scales the
   step rate; the capability line says `speeds=1-100` where it does.
+- `kmotor` — the Xiongmai V200 series' pan/tilt heads (XM530V200, XM533,
+  XM535) through their motor driver, `/dev/motor`: the vendor `kmotor.ko` or
+  OpenIPC's `open_motor.ko`, which OpenIPC/firmware loads when `motor_params` in
+  the boot environment names the board's pins (the `gpio_pin=` string of the
+  stock firmware's `loadpublic`). The driver steps the coils itself, so a verb is
+  one ioctl; all eight directions, at a speed. The position is reported when the
+  module swept the head into its ends at load (`auto_test=1`, its default).
 - `ms32006` drives a pan/tilt head and an IR-cut filter from one MS32006 stepper
   driver (a TMI8150-family part) on I2C, with the register map the Reolink E340's
   vendor firmware uses. Pan, tilt, day and night; one axis moves at a time, so there

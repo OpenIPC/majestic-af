@@ -9,6 +9,7 @@ extern const Actuator act_uart;      // src/act_uart.c — Pelco / XiongMai over
 extern const Actuator act_anjoy;     // src/act_uart.c — the same tty, plus the board's statistics
 extern Actuator act_ms41908;         // src/act_ms41908.c — MS41908M SPI stepper (its focus travel is set at open)
 extern const Actuator act_gpiostep;  // src/act_gpiostep.c — GPIO pan/tilt steppers
+extern const Actuator act_kmotor;    // src/act_kmotor.c — Xiongmai V200 /dev/motor heads
 extern const Actuator act_visca;     // src/act_visca.c — Sony VISCA lens MCU over a tty
 #ifdef HAVE_ACT_MOTORSD
 extern const Actuator act_motorsd;   // src/act_motorsd.c — motorsd Unix socket daemon
@@ -28,6 +29,7 @@ static const struct {
     {{"anjoy", "Anjoy MC800S lens board (UART)"}, &act_anjoy},
     {{"ms41908", "MS41908 lens stepper (SPI)"}, &act_ms41908},
     {{"gpiostep", "GPIO pan/tilt steppers"}, &act_gpiostep},
+    {{"kmotor", "Xiongmai V200 pan/tilt motor driver"}, &act_kmotor},
     {{"visca", "Sony VISCA lens MCU (UART)"}, &act_visca},
 #ifdef HAVE_ACT_MOTORSD
     {{"motorsd", "Shared motor daemon (motorsd)"}, &act_motorsd},
@@ -71,6 +73,8 @@ static const struct {
     {{"none", "No pan/tilt head"}, NULL},
     {{"pelco-d", "Pelco-D (UART)"}, &act_uart},
     {{"ms32006", "MS32006 pan/tilt and IR-cut (I2C)"}, &act_ms32006},
+    // a Xiongmai V200 head on /dev/motor, beside a lens on its own wire
+    {{"kmotor", "Xiongmai V200 pan/tilt motor driver"}, &act_kmotor},
 };
 
 const ActuatorChoice *actuator_head_choice(unsigned i) {
