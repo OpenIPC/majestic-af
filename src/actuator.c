@@ -73,6 +73,8 @@ static const struct {
     {{"none", "No pan/tilt head"}, NULL},
     {{"pelco-d", "Pelco-D (UART)"}, &act_uart},
     {{"ms32006", "MS32006 pan/tilt and IR-cut (I2C)"}, &act_ms32006},
+    // a Xiongmai V200 head on /dev/motor, beside a lens on its own wire
+    {{"kmotor", "Xiongmai V200 pan/tilt motor driver"}, &act_kmotor},
 };
 
 const ActuatorChoice *actuator_head_choice(unsigned i) {

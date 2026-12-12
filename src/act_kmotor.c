@@ -32,8 +32,10 @@
 static pthread_mutex_t k_mu = PTHREAD_MUTEX_INITIALIZER;
 static int k_fd = -1;
 static bool k_swept = false;  // the driver swept the head at load: its count is a position
-static uint32_t k_max[2];     // each axis's travel in steps, from the driver
+static uint32_t k_max[2];     // each axis's travel in steps, from the driver; 0 until read
 static int k_last_errno = 0;  // the last refusal said, so a held button logs once
+static int k_open_errno = 0;  // the last open failure said: the motion layer retries an
+                              // open on every press, and one line per press floods the log
 
 // Whether the module that owns /dev/motor ran its sweep at load.
 static bool swept_at_load(void) {
@@ -54,24 +56,43 @@ static bool swept_at_load(void) {
     return false;
 }
 
+// Each axis's travel, from the driver, into k_max; under k_mu. False if the
+// driver did not say, which leaves k_max as it was (0 before a first answer),
+// so the next position read asks again rather than a failure sticking.
+static bool read_travel_locked(void) {
+    uint32_t info[6] = {0};
+    if (k_fd < 0 || ioctl(k_fd, KM_IOC_INFO, info) != 0) {
+        return false;
+    }
+    k_max[0] = info[1];
+    k_max[1] = info[2];
+    return true;
+}
+
 static bool km_open(void) {
     int fd = open(KM_DEV, O_RDWR | O_CLOEXEC);
     if (fd < 0) {
-        log_w("kmotor: %s: %s (is the motor module loaded? motor_params in the "
-              "boot environment loads it)", KM_DEV, strerror(errno));
+        pthread_mutex_lock(&k_mu);
+        bool said = errno == k_open_errno;
+        k_open_errno = errno;
+        pthread_mutex_unlock(&k_mu);
+        if (!said) {
+            log_w("kmotor: %s: %s (is the motor module loaded? motor_params in the "
+                  "boot environment loads it)", KM_DEV, strerror(errno));
+        }
         return false;
     }
-    uint32_t info[6] = {0};
-    bool have_info = ioctl(fd, KM_IOC_INFO, info) == 0;
     pthread_mutex_lock(&k_mu);
     k_fd = fd;
+    k_open_errno = 0;
     k_last_errno = 0;
-    k_max[0] = have_info ? info[1] : 0;
-    k_max[1] = have_info ? info[2] : 0;
+    k_max[0] = k_max[1] = 0;
+    bool have_info = read_travel_locked();
     k_swept = swept_at_load();
+    uint32_t max0 = k_max[0], max1 = k_max[1];
     pthread_mutex_unlock(&k_mu);
-    log_i("kmotor: pan/tilt head on %s, travel %u x %u steps, position %s", KM_DEV,
-          have_info ? info[1] : 0, have_info ? info[2] : 0,
+    log_i("kmotor: pan/tilt head on %s, travel %u x %u steps%s, position %s", KM_DEV,
+          max0, max1, have_info ? "" : " (not read yet)",
           k_swept ? "known (swept at load)" : "not known (no sweep at load)");
     return true;
 }
@@ -79,9 +100,14 @@ static bool km_open(void) {
 static void km_close(void) {
     pthread_mutex_lock(&k_mu);
     if (k_fd >= 0) {
+        // The driver runs a move until it is told otherwise, and nothing will
+        // tell it once this closes: the stop is tried twice and a refusal said.
         struct km_cmd c;
         km_make_cmd(PTZ_STOP, 0, &c);
-        (void)ioctl(k_fd, KM_IOC_CMD, &c);
+        if (ioctl(k_fd, KM_IOC_CMD, &c) != 0 && ioctl(k_fd, KM_IOC_CMD, &c) != 0) {
+            log_e("kmotor: the driver refused the stop at close (%s): the head may "
+                  "run on to the end of its travel", strerror(errno));
+        }
         close(k_fd);
         k_fd = -1;
     }
@@ -109,6 +135,9 @@ static bool km_emit(enum PtzVerb v, int speed) {
 static bool km_position(double *pan, double *tilt, bool *pan_known, bool *tilt_known) {
     uint32_t st[6] = {0};
     pthread_mutex_lock(&k_mu);
+    if (k_fd >= 0 && k_swept && (!k_max[0] || !k_max[1])) {
+        read_travel_locked();   // the read at open failed: ask again
+    }
     bool ok = k_fd >= 0 && k_swept && ioctl(k_fd, KM_IOC_STATUS, st) == 0;
     uint32_t max[2] = {k_max[0], k_max[1]};
     pthread_mutex_unlock(&k_mu);

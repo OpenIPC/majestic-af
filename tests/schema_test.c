@@ -89,7 +89,7 @@ TEST the_head_key_is_a_whole_plugin_key(void) {
     ASSERT(strstr(h, "\"type\":\"string\"") != NULL);
     ASSERT(strstr(h, "\"default\":\"none\"") != NULL);
     ASSERT(strstr(h, "\"title\":\"Pan/tilt head\"") != NULL);
-    ASSERT(strstr(h, "\"enum\":[\"none\",\"pelco-d\",\"ms32006\"]") != NULL);
+    ASSERT(strstr(h, "\"enum\":[\"none\",\"pelco-d\",\"ms32006\",\"kmotor\"]") != NULL);
     ASSERT_STR_EQ("none", actuator_head_choice(0)->name);
     ASSERT(strstr(buf, "\"panInvert\":{\"type\":\"boolean\",\"default\":false,") != NULL);
     ASSERT(strstr(buf, "\"tiltInvert\":{\"type\":\"boolean\",\"default\":false,") != NULL);
@@ -140,6 +140,24 @@ TEST no_head_unless_one_is_named(void) {
 TEST a_pelco_d_head_beside_an_spi_lens(void) {
     const char *why = "unset";
     ASSERT_EQ(&act_uart, actuator_select_head("pelco-d", &zoom_lens, false, &why));
+    ASSERT_EQ(NULL, why);
+    PASS();
+}
+
+static bool on_a_tty(char *port, size_t n, int *baud, int *addr) {
+    (void)port; (void)n; (void)baud; (void)addr;
+    return true;
+}
+static const Actuator serial_lens = {.name = "visca", .has = zooms, .line = on_a_tty};
+
+// A Xiongmai V200 head is on /dev/motor, a wire of its own: it sits beside a
+// lens on any bus, serial included.
+TEST a_kmotor_head_beside_a_lens(void) {
+    const char *why = "unset";
+    ASSERT_EQ(&act_kmotor, actuator_select_head("kmotor", &zoom_lens, false, &why));
+    ASSERT_EQ(NULL, why);
+    why = "unset";
+    ASSERT_EQ(&act_kmotor, actuator_select_head("kmotor", &serial_lens, false, &why));
     ASSERT_EQ(NULL, why);
     PASS();
 }
@@ -207,6 +225,7 @@ SUITE(schema_suite) {
     RUN_TEST(lens_defaults_are_the_backends_constants);
     RUN_TEST(no_head_unless_one_is_named);
     RUN_TEST(a_pelco_d_head_beside_an_spi_lens);
+    RUN_TEST(a_kmotor_head_beside_a_lens);
     RUN_TEST(a_head_the_lens_cannot_have_is_refused_with_a_reason);
     RUN_TEST(a_head_on_its_own_port_beside_a_serial_lens);
     RUN_TEST(the_head_port_is_its_own_unless_it_is_the_lens_port);
