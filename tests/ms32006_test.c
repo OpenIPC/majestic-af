@@ -2,9 +2,10 @@
 // bytes, the ramp, the clamp and the board file. The second runs the backend
 // itself, stepping thread and all, against the register model in
 // tests/ms32006_fake.c: the bytes of the start-up and of a move as the vendor
-// firmware writes them, the coil bits a GO must keep, the ramp, stops, counted
-// moves, the position, the filter pulse, a chip with no reference clock, and
-// a close while the head turns.
+// firmware writes them, the coil bits a GO must keep, the motor outputs
+// switched off at the end of every move, the ramp, stops, counted moves, the
+// position, the filter pulse, a chip with no reference clock, and a close
+// while the head turns.
 
 #include <greatest.h>
 
@@ -109,13 +110,13 @@ TEST period_bytes_are_the_vendor_ones(void) {
 }
 
 TEST arm_and_control_bytes(void) {
-    ASSERT_EQ(0xC0, ms6_arm_byte(0, 1, 120));
+    ASSERT_EQ(0xC0, ms6_arm_byte(1, 120));
     ASSERT_EQ(0x78, ms6_count_lo(120));
-    // The count has twelve bits, and bits 5..4 are kept as read.
-    ASSERT_EQ(0x80 | 0x02, ms6_arm_byte(0, 0, 0x1234));
-    ASSERT_EQ(0x80 | 0x30 | 0x0F, ms6_arm_byte(0xFF & ~0xC0, 0, 0x0FFF));
+    // The count has twelve bits, and bits 5..4 are always 0.
+    ASSERT_EQ(0x80 | 0x02, ms6_arm_byte(0, 0x1234));
+    ASSERT_EQ(0x80 | 0x0F, ms6_arm_byte(0, 0x0FFF));
     ASSERT_EQ(0x34, ms6_count_lo(0x1234));
-    ASSERT_EQ(0x80, ms6_arm_byte(0, 0, 0));
+    ASSERT_EQ(0x80, ms6_arm_byte(0, 0));
     // A GO adds its bit to what was read, coil bits included.
     ASSERT_EQ(0x88, ms6_ctrl_go(0x08, MS6_PAN));
     ASSERT_EQ(0x44, ms6_ctrl_go(0x04, MS6_TILT));
@@ -506,19 +507,51 @@ static int writes_match(int from, const unsigned char (*want)[2], int n) {
     return -1;
 }
 
+// Whether `axis` was switched off last: its last arm write a 0, a GO of its
+// own after that, and its outputs off in the model.
+static bool released(int axis) {
+    int last_arm = -1;
+    for (int i = 0; i < fake_writes(); i++) {
+        if (fake_write_at(i).reg == MS6_REG_ARM(axis)) {
+            last_arm = i;
+        }
+    }
+    if (last_arm < 0 || fake_write_at(last_arm).val != 0) {
+        return false;
+    }
+    bool go = false;
+    for (int i = last_arm + 1; i < fake_writes() && !go; i++) {
+        FakeWrite w = fake_write_at(i);
+        go = w.reg == MS6_REG_CTRL && (w.val & MS6_GO(axis));
+    }
+    return go && !fake_holding(axis) && fake_reg(MS6_REG_ARM(axis)) == 0;
+}
+
+// How many times the arm register of `axis` was written 0 from write `from` on.
+static int arm_clears(int axis, int from) {
+    int n = 0;
+    for (int i = from; i < fake_writes(); i++) {
+        FakeWrite w = fake_write_at(i);
+        n += w.reg == MS6_REG_ARM(axis) && w.val == 0;
+    }
+    return n;
+}
+
 TEST open_issues_the_vendor_start_up(void) {
     setup(TRAVEL, NULL);
     ASSERT(open_idle());
     ASSERT_STR_EQ("/dev/i2c-2", fake_device());
     ASSERT_EQ(0x10, fake_address());
+    // The start-up, then both motors switched off.
     static const unsigned char want[][2] = {
         {0x00, 0x00}, {0x00, 0x01}, {0x00, 0x81}, {0x01, 0xC3}, {0x02, 0x80},
         {0x02, 0x80}, {0x05, 0xC3}, {0x06, 0x80}, {0x06, 0x80}, {0x00, 0x81},
+        {0x04, 0x00}, {0x09, 0x80}, {0x08, 0x00}, {0x09, 0x40},
     };
-    ASSERT_EQ(-1, writes_match(0, want, 10));
+    ASSERT_EQ(-1, writes_match(0, want, 14));
     ASSERT(fake_write_at(2).us - fake_write_at(1).us >= MS6_RESET_MS * 1000);
     // Nothing else: no calibration unless the board asks, so no move at open.
-    ASSERT_EQ(10, fake_writes());
+    ASSERT_EQ(14, fake_writes());
     ASSERT_EQ(0, fake_runs());
     bool pk, tk;
     double p, t;
@@ -535,8 +568,20 @@ TEST open_clears_a_coil_bit_left_set(void) {
     PASS();
 }
 
+// Motor outputs left on by an earlier run are switched off at open.
+TEST open_switches_the_motors_off(void) {
+    setup(TRAVEL, NULL);
+    fake_energise(MS6_PAN);
+    fake_energise(MS6_TILT);
+    ASSERT(open_idle());
+    ASSERT(released(MS6_PAN));
+    ASSERT(released(MS6_TILT));
+    PASS();
+}
+
 // 120 steps left at 600 with no ramp: the zero-count move first, then the
-// count, in the order and with the bytes of the stock firmware's trace.
+// count, in the order and with the bytes of the stock firmware's trace, and
+// at its end the motor switched off.
 TEST a_move_writes_the_vendor_sequence(void) {
     setup(TRAVEL "ramp_steps=0\n", "3680 620\n");
     fake_place(3680, 620);
@@ -547,9 +592,11 @@ TEST a_move_writes_the_vendor_sequence(void) {
     static const unsigned char want[][2] = {
         {0x03, 0x00}, {0x04, 0xC0}, {0x00, 0x81}, {0x09, 0x80}, {0x01, 0xC3},
         {0x02, 0x80}, {0x03, 0x78}, {0x04, 0xC0}, {0x00, 0x81}, {0x09, 0x80},
+        {0x04, 0x00}, {0x09, 0x80},
     };
-    ASSERT_EQ(-1, writes_match(0, want, 10));
-    ASSERT_EQ(10, fake_writes());
+    ASSERT_EQ(-1, writes_match(0, want, 12));
+    ASSERT_EQ(12, fake_writes());
+    ASSERT(released(MS6_PAN));
     ASSERT_EQ(1, fake_runs());
     ASSERT_EQ(3560, fake_head(MS6_PAN));
     ASSERT(wait_pos(3560, 620));
@@ -562,7 +609,7 @@ TEST a_move_writes_the_vendor_sequence(void) {
 }
 
 // Tilt fires with its own GO bit, and every GO write keeps the coil bits as
-// they were read.
+// they were read, the one that switches the motor off included.
 TEST go_keeps_the_coil_bits(void) {
     setup(TRAVEL "ramp_steps=0\n", "3680 620\n");
     fake_place(3680, 620);
@@ -580,7 +627,9 @@ TEST go_keeps_the_coil_bits(void) {
             gos++;
         }
     }
-    ASSERT_EQ(2, gos);
+    ASSERT_EQ(3, gos);
+    ASSERT(released(MS6_TILT));
+    ASSERT_EQ(MS6_ICR_NIGHT, fake_reg(MS6_REG_CTRL) & MS6_ICR_BITS);
     ASSERT_EQ(680, fake_head(MS6_TILT));
     PASS();
 }
@@ -1180,6 +1229,170 @@ TEST close_while_moving(void) {
     PASS();
 }
 
+// ---- the motors switched off at rest ----------------------------------------
+
+// A counted move of many segments keeps its motor on from the first to the
+// last, and switches it off once, at the end.
+TEST a_counted_move_switches_its_motor_off_at_the_end(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_forget();
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 1000, 0));
+    wait_idle();
+    ASSERT(fake_runs() > 3);
+    ASSERT_EQ(4680, fake_head(MS6_PAN));
+    ASSERT_EQ(1, arm_clears(MS6_PAN, 0));
+    ASSERT(released(MS6_PAN));
+    ASSERT_EQ(0, arm_clears(MS6_TILT, 0));   // the axis that did not move is left alone
+    PASS();
+}
+
+// A move held until stopped is not switched off between its segments, and is
+// once the stop has landed.
+static volatile int mid_jog_holding = -1, mid_jog_clears = -1;
+static void look_mid_jog(void) {
+    mid_jog_holding = fake_holding(MS6_PAN);
+    mid_jog_clears = arm_clears(MS6_PAN, 0);
+}
+
+TEST a_held_move_keeps_its_motor_on_until_the_stop(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_forget();
+    mid_jog_holding = mid_jog_clears = -1;
+    long long t0 = fake_now_ms();
+    fake_at_ms(t0 + 900, look_mid_jog);
+    fake_at_ms(t0 + 1200, do_stop);
+    ASSERT(ACT.emit(PTZ_RIGHT, 0));
+    wait_idle();
+    ASSERT(fake_runs() > 3);
+    ASSERT_EQ(1, mid_jog_holding);
+    ASSERT_EQ(0, mid_jog_clears);
+    ASSERT_EQ(1, arm_clears(MS6_PAN, 0));
+    ASSERT(released(MS6_PAN));
+    PASS();
+}
+
+// A stop in the middle of a counted move switches the motor off where the
+// move ends.
+TEST a_stopped_count_switches_its_motor_off(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_forget();
+    fake_at_ms(fake_now_ms() + 700, do_stop);
+    ASSERT(ACT.move_steps(PTZ_UP, 500, 0));
+    wait_idle();
+    ASSERT(fake_head(MS6_TILT) > 620 && fake_head(MS6_TILT) < 1120);
+    ASSERT(released(MS6_TILT));
+    PASS();
+}
+
+// A go-to moves one axis and then the other. The first is switched off when
+// its part is done, and the second when the head arrives.
+TEST a_go_to_switches_each_motor_off(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    fake_stops(7360, 1240);
+    ASSERT(open_idle());
+    ASSERT(ACT.preset(PTZ_PRESET_SET, 2));
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 800, 0));
+    wait_idle();
+    ASSERT(ACT.move_steps(PTZ_DOWN, 300, 0));
+    wait_idle();
+    fake_forget();
+    ASSERT(ACT.preset(PTZ_PRESET_GO, 2));
+    wait_idle();
+    ASSERT_EQ(3680, fake_head(MS6_PAN));
+    ASSERT_EQ(620, fake_head(MS6_TILT));
+    ASSERT_EQ(1, arm_clears(MS6_PAN, 0));
+    ASSERT_EQ(1, arm_clears(MS6_TILT, 0));
+    ASSERT(released(MS6_PAN));
+    ASSERT(released(MS6_TILT));
+    int on[MS6_AXES] = {-1, -1}, off[MS6_AXES] = {-1, -1};
+    for (int i = 0; i < fake_writes(); i++) {
+        FakeWrite w = fake_write_at(i);
+        for (int a = 0; a < MS6_AXES; a++) {
+            if (w.reg == MS6_REG_ARM(a) && w.val != 0 && on[a] < 0) {
+                on[a] = i;
+            }
+            if (w.reg == MS6_REG_ARM(a) && w.val == 0 && off[a] < 0) {
+                off[a] = i;
+            }
+        }
+    }
+    int first = on[MS6_PAN] < on[MS6_TILT] ? MS6_PAN : MS6_TILT;
+    ASSERT(on[first] >= 0 && off[first] > on[first]);
+    ASSERT(on[!first] > off[first]);
+    PASS();
+}
+
+// A calibration leaves both motors off once the head is home.
+TEST a_calibration_switches_the_motors_off(void) {
+    setup(TRAVEL "calibrate=1\n", NULL);
+    fake_place(5000, 900);
+    fake_stops(7360, 1240);
+    ASSERT(open_idle());
+    ASSERT_EQ(3680, fake_head(MS6_PAN));
+    ASSERT_EQ(620, fake_head(MS6_TILT));
+    ASSERT(released(MS6_PAN));
+    ASSERT(released(MS6_TILT));
+    fake_forget();
+    ASSERT(ACT.calibrate());
+    wait_idle();
+    ASSERT(released(MS6_PAN));
+    ASSERT(released(MS6_TILT));
+    PASS();
+}
+
+// A close switches both motors off after the coil is at rest.
+TEST close_switches_the_motors_off(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_forget();
+    fake_energise(MS6_TILT);
+    ACT.close();
+    ASSERT_FALSE(fake_is_open());
+    ASSERT(released(MS6_PAN));
+    ASSERT(released(MS6_TILT));
+    PASS();
+}
+
+// A chip that took a move and did not run it is still switched off: it
+// answers on the bus.
+TEST a_move_that_did_not_run_switches_its_motor_off(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_clock(false);
+    fake_forget();
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 500, 0));
+    wait_idle();
+    ASSERT(logged("no 15 MHz reference clock"));
+    ASSERT(released(MS6_PAN));
+    PASS();
+}
+
+// A chip that did not end a count may still be stepping, so nothing is
+// written to it to switch the motor off, at rest or at close.
+TEST a_stuck_chip_is_left_alone(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_stick(true);
+    fake_forget();
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 500, 0));
+    wait_idle();
+    ASSERT(logged("did not end a move"));
+    ACT.close();
+    ASSERT_EQ(0, arm_clears(MS6_PAN, 0));
+    ASSERT(fake_holding(MS6_PAN));
+    PASS();
+}
+
 // What the head carries: pan, tilt, stop and the filter; no diagonals (one
 // axis runs at a time), no zoom or focus.
 TEST what_the_head_carries(void) {
@@ -1697,6 +1910,7 @@ SUITE(ms32006_backend_suite) {
     SET_TEARDOWN(backend_teardown, NULL);
     RUN_TEST(open_issues_the_vendor_start_up);
     RUN_TEST(open_clears_a_coil_bit_left_set);
+    RUN_TEST(open_switches_the_motors_off);
     RUN_TEST(a_move_writes_the_vendor_sequence);
     RUN_TEST(go_keeps_the_coil_bits);
     RUN_TEST(tilt_up_ramps_from_a_slow_start);
@@ -1724,6 +1938,14 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(no_clock_after_open_is_found_by_the_first_move);
     RUN_TEST(a_bus_failure_withdraws_the_position);
     RUN_TEST(close_while_moving);
+    RUN_TEST(a_counted_move_switches_its_motor_off_at_the_end);
+    RUN_TEST(a_held_move_keeps_its_motor_on_until_the_stop);
+    RUN_TEST(a_stopped_count_switches_its_motor_off);
+    RUN_TEST(a_go_to_switches_each_motor_off);
+    RUN_TEST(a_calibration_switches_the_motors_off);
+    RUN_TEST(close_switches_the_motors_off);
+    RUN_TEST(a_move_that_did_not_run_switches_its_motor_off);
+    RUN_TEST(a_stuck_chip_is_left_alone);
     RUN_TEST(what_the_head_carries);
     RUN_TEST(an_operator_calibration_ends_at_home);
     RUN_TEST(a_second_request_starts_no_second_seek);

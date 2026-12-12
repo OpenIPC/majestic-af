@@ -31,6 +31,7 @@ static struct {
     int last_hz;
     int stall_hz;
     int head, stops;
+    bool holding;
 } ax[MS6_AXES];
 
 static FakeWrite write_log[LOG_MAX];
@@ -163,6 +164,7 @@ static void write_ctrl(unsigned char val) {
         if (ax[a].running) {
             go_running = true;
         } else {
+            ax[a].holding = (regs[MS6_REG_ARM(a)] & MS6_ARM) != 0;
             start_run(a);
         }
     }
@@ -407,6 +409,20 @@ FakePulse fake_pulse_at(int i) {
 bool fake_coil_both(void) { return coil_both; }
 bool fake_coil_while_running(void) { return coil_running; }
 bool fake_go_while_running(void) { return go_running; }
+
+bool fake_holding(int axis) {
+    pthread_mutex_lock(&mu);
+    bool h = ax[axis].holding;
+    pthread_mutex_unlock(&mu);
+    return h;
+}
+
+void fake_energise(int axis) {
+    pthread_mutex_lock(&mu);
+    regs[MS6_REG_ARM(axis)] = MS6_ARM;
+    ax[axis].holding = true;
+    pthread_mutex_unlock(&mu);
+}
 
 void fake_place(int pan, int tilt) {
     pthread_mutex_lock(&mu);

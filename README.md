@@ -98,6 +98,8 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   the chip is looked for on `/dev/i2c-2` at 0x10 and no travel is known. A move
   starts slow and climbs, since a tilt motor lifting the head stalls when started at
   speed, and runs as short counted segments, so a stop lands within about 250 ms.
+  When a move ends, its motor is switched off, as the vendor firmware does, so a head
+  at rest draws no current through its motors.
   With a travel known, the position comes from the file the last run wrote when the
   head came to rest (`/tmp/ms32006.pos`, or a persistent `pos_file`), and moves stop
   short of the ends; until then the axis moves unclamped and `ptzpos` leaves it out.

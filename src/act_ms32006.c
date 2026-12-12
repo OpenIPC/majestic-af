@@ -16,6 +16,12 @@
 // the sign of the missing clock: the move ends there, the head is reported
 // still, and every verb is refused until a new start-up finds the chip alive.
 //
+// An axis whose move has ended has its motor outputs switched off (release()),
+// as the vendor firmware does at the end of every move. An axis left armed
+// holds current through its motor while it stands, and the tilt motor of the
+// head this was written against got hot from it. The outputs stay on between
+// the segments of one move.
+//
 // The filter coil is two bits of the register that holds the GO bits. The
 // thread sets one of them for MS6_ICR_PULSE_MS between two segments and then
 // clears both, and every GO write puts back the coil bits it read, so the
@@ -413,12 +419,43 @@ static bool coil_rest(void) {
     return false;
 }
 
-// The start-up, then the status registers, then the coil at rest. A chip that
-// answers on the bus is taken as usable: on the camera both status registers
-// read 0x00 at idle with the clock and without it, so only a move can show the
-// clock missing (a segment the chip takes and does not run).
+// Whether the last arm write of each axis may have left its outputs on.
+// Touched by the stepping thread, and by open() and close() while there is
+// none.
+static bool s_armed[MS6_AXES];
+
+// Switch the motor outputs of `axis` off in the vendor firmware's order: the
+// arm register cleared, then the axis's GO bit added to the control register
+// as read, coil bits kept. On the camera this left the arm and control
+// registers at 0 and the head still. False when a transfer failed.
+static bool release(int axis) {
+    unsigned char rarm = MS6_REG_ARM(axis);
+    s_armed[axis] = false;
+    int ctrl;
+    if (!io->write(rarm, 0) || (ctrl = io->read(MS6_REG_CTRL)) < 0 ||
+        !io->write(MS6_REG_CTRL, ms6_ctrl_go((unsigned char)ctrl, axis))) {
+        return false;
+    }
+    int back = io->read(rarm);
+    if (back < 0) {
+        return false;
+    }
+    if (back != 0) {
+        log_e("ms32006: the %s arm register reads 0x%02x after it was cleared; the motor may be "
+              "carrying current",
+              axis_name(axis), back);
+    }
+    return true;
+}
+
+// The start-up, both motors' outputs off, then the status registers, then the
+// coil at rest. The outputs are switched off whatever the last run or the
+// vendor firmware left them as. A chip that answers on the bus is taken as
+// usable: on the camera both status registers read 0x00 at idle with
+// the clock and without it, so only a move can show the clock missing (a
+// segment the chip takes and does not run).
 static enum Ms6Health chip_start(void) {
-    if (!chip_init()) {
+    if (!chip_init() || !release(MS6_PAN) || !release(MS6_TILT)) {
         return MS6_SILENT;
     }
     enum Ms6Health h =
@@ -530,12 +567,10 @@ static enum Ran run_segment(int axis, int dir_bit, Ms6Segment s, int tell) {
         return RAN_SILENT;
     }
 
-    int arm;
-    if (!io->write(rcount, 0) || (arm = io->read(rarm)) < 0 ||
-        !io->write(rarm, ms6_arm_byte((unsigned char)arm, dir_bit, 0)) || !fire(axis) ||
-        !set_rate(axis, s.hz) ||
-        !io->write(rcount, ms6_count_lo(s.count)) || (arm = io->read(rarm)) < 0 ||
-        !io->write(rarm, ms6_arm_byte((unsigned char)arm, dir_bit, s.count)) || !fire(axis)) {
+    s_armed[axis] = true;
+    if (!io->write(rcount, 0) || !io->write(rarm, ms6_arm_byte(dir_bit, 0)) || !fire(axis) ||
+        !set_rate(axis, s.hz) || !io->write(rcount, ms6_count_lo(s.count)) ||
+        !io->write(rarm, ms6_arm_byte(dir_bit, s.count)) || !fire(axis)) {
         return RAN_SILENT;
     }
 
@@ -912,6 +947,26 @@ static void *step_thread(void *arg) {
             }
             continue;
         }
+        // An axis that still holds a direction is between two segments of
+        // its move and keeps its outputs on. A stuck chip may still be
+        // stepping, and nothing is written to it.
+        int idle = -1;
+        for (int a = 0; a < MS6_AXES && idle < 0; a++) {
+            idle = s_armed[a] && !s_dir[a] ? a : -1;
+        }
+        if (idle >= 0 && s_health != MS6_STUCK) {
+            bool healthy = s_health == MS6_HEALTHY;
+            pthread_mutex_unlock(&s_mu);
+            bool ok = release(idle);
+            pthread_mutex_lock(&s_mu);
+            if (!ok && healthy && s_health == MS6_HEALTHY) {
+                s_health = MS6_SILENT;
+                s_probe_at = io->now_ms();
+                log_e("ms32006: the chip stopped answering while the %s motor was switched off",
+                      axis_name(idle));
+            }
+            continue;
+        }
         if (s_coil && s_health == MS6_HEALTHY) {
             unsigned char coil = s_coil;
             s_coil = 0;
@@ -1136,6 +1191,10 @@ static void ms6_close(void) {
     pthread_mutex_lock(&s_mu);
     if (s_open) {
         coil_rest();   // whatever happened, the coil is not left carrying current
+        if (s_health != MS6_STUCK) {
+            release(MS6_PAN);
+            release(MS6_TILT);
+        }
         io->close();
         s_open = false;
     }
