@@ -37,6 +37,8 @@ add_library(majestic-af SHARED
     src/ms41908_calc.c
     src/act_gpiostep.c
     src/gpiostep_calc.c
+    src/act_kmotor.c
+    src/kmotor_calc.c
     src/act_visca.c
     src/visca_calc.c
     src/act_ms32006.c
@@ -130,6 +132,13 @@ if(NOT CMAKE_CROSSCOMPILING)
         tests/gpiostep_main.c tests/gpiostep_test.c src/gpiostep_calc.c src/proto.c)
     target_include_directories(gpiostep_test PRIVATE include tests)
     add_test(NAME gpiostep COMMAND gpiostep_test)
+
+    # The kmotor backend's pure logic: verb -> the driver's command, the speed
+    # scale, and the position arithmetic.
+    add_executable(kmotor_test
+        tests/kmotor_main.c tests/kmotor_test.c src/kmotor_calc.c src/proto.c)
+    target_include_directories(kmotor_test PRIVATE include tests)
+    add_test(NAME kmotor COMMAND kmotor_test)
 
     # The VISCA backend's pure logic: the bytes per verb (as the stock N51813L
     # firmware sends them), the reply parser, and the measured magnification curve.

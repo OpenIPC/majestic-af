@@ -71,6 +71,12 @@ the copy in majestic in the same breath.
   into both gearbox stops once per boot, soft limits from `/etc/gpiostep.conf`.
 - `src/gpiostep_calc.c` — its pure logic (the config parser, verb→axis/direction,
   the soft-limit clamp), pinned by `tests/gpiostep_test.c`.
+- `src/act_kmotor.c` — the Xiongmai V200 series' pan/tilt heads through their
+  motor driver (`kmotor.ko` / OpenIPC's `open_motor.ko`, `/dev/motor`), which steps
+  the coils from a hardware timer itself: a verb is one queued ioctl, so emit()
+  needs no thread. Position from the driver's count, only after its load-time
+  sweep. `src/kmotor_calc.c` holds the verb, speed and position mapping, pinned by
+  `tests/kmotor_test.c`.
 - `src/act_ms32006.c` is a pan/tilt head and IR-cut coil on an MS32006 (TMI8150
   family) I2C stepper driver, in act_gpiostep's shape. The bus sits behind `Ms6Io`,
   so `tests/ms32006_test.c` runs the backend, thread and all, on a register model of

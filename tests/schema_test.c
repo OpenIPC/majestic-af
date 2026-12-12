@@ -14,6 +14,7 @@ const Actuator act_uart = {.name = "pelco"};
 const Actuator act_anjoy = {.name = "pelco"};
 Actuator act_ms41908 = {.name = "ms41908"};
 const Actuator act_gpiostep = {.name = "gpiostep"};
+const Actuator act_kmotor = {.name = "kmotor"};
 const Actuator act_visca = {.name = "visca"};
 #ifdef HAVE_ACT_MOTORSD
 const Actuator act_motorsd = {.name = "motorsd"};

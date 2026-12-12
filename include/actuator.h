@@ -4,11 +4,12 @@
 // press/release deadlines, manual-preempts-search, the after-zoom focus booking,
 // the teardown order — and an Actuator owns the part that is not: how a verb
 // becomes motion, over what wire, and where (if anywhere) magnification comes
-// from. Five exist: `act_uart` (the Pelco/XiongMai byte-frame path over a tty,
+// from. Six exist: `act_uart` (the Pelco/XiongMai byte-frame path over a tty,
 // proto.c), `act_visca` (a Sony VISCA lens MCU over a tty), `act_ms41908` (the
 // MS41908M SPI stepper on these Xiongmai boards), `act_gpiostep` (a pan/tilt
-// head of two GPIO steppers, through gpiostep.ko) and `act_ms32006` (a pan/tilt
-// head and an IR-cut filter coil on an MS32006 I2C stepper driver).
+// head of two GPIO steppers, through gpiostep.ko), `act_kmotor` (a Xiongmai V200
+// pan/tilt head through its motor driver, /dev/motor) and `act_ms32006` (a
+// pan/tilt head and an IR-cut filter coil on an MS32006 I2C stepper driver).
 //
 // Locking contract — the reason a stepper fits behind the same policy as a Pelco
 // wire. emit() is called by motion.c with its policy mutex (mo_mu) held and MUST
