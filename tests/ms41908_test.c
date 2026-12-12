@@ -331,7 +331,9 @@ static void teardown(void *arg) {
 }
 
 // No file: the init sequence and the burst bytes libxmaf writes. TELE drives
-// toward the home stop, four PSUM units a step, the focus channel held at zero.
+// toward the home stop, four PSUM units a step, at the moving duty. A lens that
+// stands is pulsed once with no steps at the rest duty, after open and after
+// every move.
 TEST no_file_writes_what_it_always_wrote(void) {
     write_board(NULL);
     fake_motor(0, 0, false);
@@ -339,33 +341,73 @@ TEST no_file_writes_what_it_always_wrote(void) {
     fake_place(0, 5000);
     fake_place(1, 5000);
     ASSERT(ACT.open());
+    wait_idle();
     ASSERT_STR_EQ("/dev/spidev1.0", fake_device());
     static const FakeWrite init[] = {
         {0x20, 0x5C02}, {0x22, 0x0001}, {0x27, 0x0001}, {0x23, 0xD0D0}, {0x28, 0xD0D0},
         {0x25, 0x0160}, {0x2A, 0x0160}, {0x0B, 0x8480}, {0x21, 0x0087},
+        {0x23, 0x4A4A}, {0x24, 0x0400}, {0x28, 0x4A4A}, {0x29, 0x0400},
     };
-    ASSERT_EQ(9, fake_writes());
-    for (int i = 0; i < 9; i++) {
+    ASSERT_EQ(13, fake_writes());
+    for (int i = 0; i < 13; i++) {
         ASSERT_EQ(init[i].reg, fake_write_at(i).reg);
         ASSERT_EQ(init[i].val, fake_write_at(i).val);
     }
+    ASSERT_EQ(1, fake_bursts());
+    ASSERT_EQ(0x4A, fake_duty(0));
+    ASSERT_EQ(0x4A, fake_duty(1));
     ASSERT_FALSE(ACT.own_focus);
     ASSERT_FALSE(ACT.ircut_follows_night);   // no filter on this chip
     fake_forget();
     fake_at_burst(1, stop_lens);
     ASSERT(ACT.emit(PTZ_TELE, 0));
     wait_idle();
-    ASSERT_EQ(1, fake_bursts());
-    ASSERT_EQ(3, fake_writes());
-    ASSERT_EQ(0x29, fake_write_at(0).reg);
-    ASSERT_EQ(0x0400, fake_write_at(0).val);
-    ASSERT_EQ(0x25, fake_write_at(1).reg);
+    ASSERT_EQ(2, fake_bursts());
+    static const FakeWrite move[] = {
+        {0x23, 0xD0D0}, {0x25, 0}, {0x24, 0x0400 | 160}, {0x23, 0x4A4A}, {0x24, 0x0400},
+    };
+    ASSERT_EQ(5, fake_writes());
+    for (int i = 0; i < 5; i++) {
+        ASSERT_EQ(move[i].reg, fake_write_at(i).reg);
+        if (move[i].reg != 0x25) ASSERT_EQ(move[i].val, fake_write_at(i).val);
+    }
     ASSERT_EQ((unsigned)ms_burst_intct(160, MS_OSCIN_MIN_HZ, MS_ROT_US), fake_write_at(1).val);
-    ASSERT_EQ(0x24, fake_write_at(2).reg);
-    ASSERT_EQ(0x0400 | 160, fake_write_at(2).val);
+    FakeBurst b = fake_burst_at(0);
+    ASSERT_EQ(160, b.units[0]);
+    ASSERT_EQ(0xD0, b.duty[0]);
+    ASSERT_EQ(0x4A, b.duty[1]);
+    ASSERT_EQ(0, fake_burst_at(1).units[0]);
+    ASSERT_EQ(0x4A, fake_duty(0));
+    ASSERT_EQ(0x4A, fake_duty(1));
     ASSERT_EQ(5000 - 160, fake_pos(0));
     ASSERT_EQ(5000, fake_pos(1));
     PASS();
+}
+
+// A close in the middle of a move leaves the lens at the rest duty.
+TEST close_during_a_move_lowers_the_current(void) {
+    write_board(NULL);
+    fake_motor(0, 0, false);
+    fake_motor(1, 0, false);
+    fake_place(0, 50000);
+    ASSERT(ACT.open());
+    wait_idle();
+    ASSERT(ACT.emit(PTZ_TELE, 0));
+    while (fake_duty(0) != 0xD0) msleep(1);
+    ACT.close();
+    ASSERT_EQ(0x4A, fake_duty(0));
+    ASSERT_EQ(0x4A, fake_duty(1));
+    PASS();
+}
+
+// The pulses that moved a motor, leaving out those that only held the lens.
+static int moving_bursts(void) {
+    int n = 0;
+    for (int i = 0; i < fake_bursts(); i++) {
+        FakeBurst b = fake_burst_at(i);
+        n += b.units[0] > 0 || b.units[1] > 0;
+    }
+    return n;
 }
 
 // Opens the board on a lens left mid-travel and waits for homing and the move
@@ -411,7 +453,7 @@ TEST zoom_carries_focus_along_the_curve(void) {
     fake_at_burst(4, stop_lens);
     ASSERT(ACT.emit(PTZ_TELE, 0));
     wait_idle();
-    ASSERT_EQ(4, fake_bursts());
+    ASSERT_EQ(4, moving_bursts());
     ASSERT_EQ(60 * 16, fake_pos(0));
     // Focus moved on the same pulses, to the curve value 323 for zoom 60.
     ASSERT_EQ(323 * 20, fake_pos(1));
@@ -480,7 +522,7 @@ TEST reopened_lens_stays_where_it_was(void) {
     ASSERT(ACT.open());
     wait_idle();
     ASSERT(logged("no homing"));
-    ASSERT_EQ(0, fake_bursts());
+    ASSERT_EQ(0, moving_bursts());
     ASSERT_EQ(276, ACT.focus_pos());
     PASS();
 }
@@ -566,7 +608,7 @@ TEST focus_homed_by_a_pass_stays_put(void) {
     ASSERT_EQ(0, ACT.focus_pos());
     fake_forget();
     wait_idle();
-    ASSERT_EQ(0, fake_bursts());
+    ASSERT_EQ(0, moving_bursts());
     ASSERT_EQ(0, ACT.focus_pos());
     PASS();
 }
@@ -882,6 +924,7 @@ SUITE(ms41908_backend_suite) {
     SET_SETUP(setup, NULL);
     SET_TEARDOWN(teardown, NULL);
     RUN_TEST(no_file_writes_what_it_always_wrote);
+    RUN_TEST(close_during_a_move_lowers_the_current);
     RUN_TEST(board_homes_onto_the_stops_then_the_curve);
     RUN_TEST(zoom_carries_focus_along_the_curve);
     RUN_TEST(manual_focus_is_kept_through_a_zoom_and_stops_hold);

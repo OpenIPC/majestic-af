@@ -21,6 +21,7 @@ static int f_nwrites;
 static FakeBurst f_bursts[MAX_BURSTS];
 static int f_nbursts;
 static int f_pos[2], f_travel[2], f_lost[2];
+static int f_duty[2];
 // Gear slack per channel, in units, and how much of it the motor has taken up
 // turning up (f_slack units: the last turn was up; 0: it was down).
 static int f_slack[2], f_taken[2];
@@ -35,6 +36,7 @@ void fake_reset(void) {
     f_now = 0;
     f_nwrites = f_nbursts = 0;
     f_lost[0] = f_lost[1] = 0;
+    f_duty[0] = f_duty[1] = 0;
     f_hook = NULL;
     f_hook_at = 0;
     f_strobe_fails = false;
@@ -81,10 +83,12 @@ static bool fk_strobe(void) {
         pthread_mutex_unlock(&f_mu);
         return false;
     }
-    FakeBurst b = {{0, 0}, {0, 0}};
+    FakeBurst b = {{0, 0}, {0, 0}, {0, 0}};
     for (int ch = 0; ch < 2; ch++) {
         unsigned v = f_regs[ch ? 0x29 : 0x24];
         int units = v & 0xff;
+        f_duty[ch] = v & 0x0400 ? (int)(f_regs[ch ? 0x28 : 0x23] & 0xff) : 0;
+        b.duty[ch] = f_duty[ch];
         if (!(v & 0x0400) || !units) continue;
         int dir = (!!(v & 0x0100) != f_invert[ch]) ? 1 : -1;
         // A turn the other way first takes up the slack, moving nothing.
@@ -169,7 +173,7 @@ int fake_bursts(void) {
 FakeBurst fake_burst_at(int i) {
     pthread_mutex_lock(&f_mu);
     FakeBurst b = i >= 0 && i < f_nbursts && i < MAX_BURSTS ? f_bursts[i]
-                                                           : (FakeBurst){{0, 0}, {0, 0}};
+                                                           : (FakeBurst){{0, 0}, {0, 0}, {0, 0}};
     pthread_mutex_unlock(&f_mu);
     return b;
 }
@@ -178,6 +182,13 @@ void fake_forget(void) {
     pthread_mutex_lock(&f_mu);
     f_nwrites = f_nbursts = 0;
     pthread_mutex_unlock(&f_mu);
+}
+
+int fake_duty(int ch) {
+    pthread_mutex_lock(&f_mu);
+    int d = f_duty[ch];
+    pthread_mutex_unlock(&f_mu);
+    return d;
 }
 
 void fake_place(int ch, int pos) {

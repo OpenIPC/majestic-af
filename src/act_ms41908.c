@@ -95,6 +95,16 @@ void af_zoom_report(float mag);
 #define REG_ZOOM 0x24
 #define REG_FOCUS 0x29
 
+// The coil duty of a channel, both coils in one word, in the register below its
+// ctrl register (0x23, 0x28). A motor that steps gets DUTY_MOVE, the value
+// libxmaf writes. A motor that stands gets a third of full scale, the share
+// Novatek's AN41908 driver holds a lens at between moves (STANDBY_PWR_PULSE_WIDTH,
+// 0x37 of PWMMOD 21 x 8). Full scale here is the PWMMOD 28 x 8 that init's
+// 0x5C02 in 0x20 sets.
+#define DUTY_MOVE 0xD0D0
+#define DUTY_REST 0x4A4A
+#define REST_AFTER_MS 100
+
 // The stepping cadence (MS_STEP_BURST / MS_BURST_MS) and the derived focus
 // mechanics (MS_TRAVEL_MS / MS_TRAVEL_MAX_MS / MS_BACKLASH_MS) live in
 // act_ms41908.h so the unit test pins the derivation.
@@ -513,7 +523,7 @@ static uint16_t spi_read(uint8_t addr) {
 static bool ms419_init(void) {
     bool w = true;
     w &= spi_write(0x20, 0x5C02); w &= spi_write(0x22, 0x0001); w &= spi_write(0x27, 0x0001);
-    w &= spi_write(0x23, 0xD0D0); w &= spi_write(0x28, 0xD0D0);
+    w &= spi_write(0x23, DUTY_MOVE); w &= spi_write(0x28, DUTY_MOVE);
     w &= spi_write(0x25, 0x0160); w &= spi_write(0x2A, 0x0160); /* zoom/focus PPS */
     w &= spi_write(0x0B, 0x8480); w &= spi_write(0x21, 0x0087);
     uint16_t r21 = spi_read(0x21), r20 = spi_read(0x20);
@@ -569,6 +579,21 @@ static bool intct_write(uint8_t rgn, uint16_t intct) {
     return true;
 }
 
+// The coil duty each channel last got (0 = not known), cached like its ctrl.
+static uint16_t s_duty_zoom = 0, s_duty_focus = 0;
+
+static bool duty_write(uint8_t rgn, uint16_t duty) {
+    uint16_t *last = rgn == REG_ZOOM ? &s_duty_zoom : &s_duty_focus;
+    if (*last == duty) return true;
+    if (!spi_write(rgn - 1, duty)) { *last = 0; return false; }
+    *last = duty;
+    return true;
+}
+
+// Whether both channels were last pulsed with no steps at DUTY_REST. Only the
+// stepping thread, or ms_close once it has joined it, reads or writes it.
+static bool s_resting = false;
+
 // The chip's clock (see MS_ROT_US). init's 0x0087 in 0x21 puts "H during motor rotation"
 // on the PLS pins, whose falling edge is the done interrupt, so a burst that sees it has
 // timed its own rotation. The first few such timings settle the clock, the lowest of them
@@ -616,9 +641,11 @@ static int burst_cap(bool is_focus, int dir) {
 // the chip in the order libxmaf does. The done wait follows the longer burst.
 static bool move_burst(const int step[MS_AXES], const int dir[MS_AXES]) {
     int lead = -1, lead_psum = 0, lead_intct = 0;
-    for (int a = 0; a < MS_AXES; a++)
-        if (step[a] < 1 && !ctrl_write(ch_reg(axis_ch(a)), CTRL_BASE))
+    for (int a = 0; a < MS_AXES; a++) {
+        uint8_t rgn = ch_reg(axis_ch(a));
+        if (step[a] < 1 && (!duty_write(rgn, DUTY_REST) || !ctrl_write(rgn, CTRL_BASE)))
             return false;   // still enabled (holding), no steps
+    }
     for (int a = 0; a < MS_AXES; a++) {
         if (step[a] < 1) continue;
         int units = s_board.units[a], n = step[a];
@@ -628,11 +655,13 @@ static bool move_burst(const int step[MS_AXES], const int dir[MS_AXES]) {
         uint16_t ctrl = (uint16_t)(psum | CTRL_BASE | (bit ? CTRL_DIR : 0));
         uint16_t intct = (uint16_t)ms_burst_intct(psum, s_oscin_hz, MS_ROT_US);
         uint8_t rgn = ch_reg(axis_ch(a));
+        if (!duty_write(rgn, DUTY_MOVE)) return false;
         if (!intct_write(rgn, intct)) return false;
         if (!ctrl_write(rgn, ctrl)) return false;
         if (psum > lead_psum) { lead = a; lead_psum = psum; lead_intct = intct; }
     }
     if (lead < 0) return true;
+    s_resting = false;
     int ch = axis_ch(lead);
     if (s_io->done_clear) s_io->done_clear(ch);
     long long t0 = s_io->now_us();
@@ -652,6 +681,16 @@ static bool move_axis(int axis, int dir, int step) {
     n[axis] = step;
     d[axis] = dir;
     return move_burst(n, d);
+}
+
+// Both channels to no steps at DUTY_REST. The chip takes the new duty at a VD_FZ
+// pulse, so a pulse with no steps follows. The lens stays held, with less current
+// through its coils. Tried once per rest: a pulse that failed is not repeated.
+static void rest_motors(void) {
+    s_resting = true;
+    int none[MS_AXES] = {0};
+    if (!move_burst(none, none) || !s_io->strobe())
+        log_w("ms41908: could not lower the coil current of the lens at rest");
 }
 
 // ---- the stepping thread: emulate continuous drive as micro-step bursts -----
@@ -1007,6 +1046,20 @@ static void *step_thread(void *arg) {
             if (track_burst_locked()) continue;
             if (focus_still_locked()) continue;
             ms_log_positions();
+            if (!s_resting) {
+                // An autofocus pass steps a frame or two apart, and its lens is not
+                // taken down to DUTY_REST between steps.
+                struct timespec ts;
+                clock_gettime(CLOCK_REALTIME, &ts);
+                ts.tv_nsec += REST_AFTER_MS * 1000000L;
+                if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+                if (pthread_cond_timedwait(&s_cv, &s_mu, &ts) != ETIMEDOUT) continue;
+                if (s_focus_dir || s_zoom_dir || s_req_kind || !s_run) continue;
+                pthread_mutex_unlock(&s_mu);
+                rest_motors();
+                pthread_mutex_lock(&s_mu);
+                continue;
+            }
             if (s_lens_home && !s_state_broken && !s_home_phase && s_zoom_homed &&
                 s_focus_homed && !(s_state_rest && s_state_zoom == s_zoom_pos &&
                                    s_state_focus == s_focus_pos)) {
@@ -1342,6 +1395,8 @@ static bool ms_open(void) {
     // af2 re-homes it -- so only zoom is seeded.
     s_ctrl_zoom = s_ctrl_focus = 0xFFFF;   // whatever the chip holds now is not known
     s_intct_zoom = s_intct_focus = 0;
+    s_duty_zoom = s_duty_focus = DUTY_MOVE;   // as init left them
+    s_resting = false;
     s_streaming = false;   // a restarted majestic brings the sensor up again
     s_stream_told = false;
     s_stream_read_at = -1;
@@ -1638,6 +1693,8 @@ static void ms_close(void) {
         }
     }
     if (s_io) {
+        // A close during a move leaves the coils at DUTY_MOVE with nothing to lower it.
+        if (join && !s_resting) rest_motors();
         s_io->close();
         s_io = NULL;
     }

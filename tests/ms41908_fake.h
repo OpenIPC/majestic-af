@@ -5,7 +5,8 @@
 //
 // What it models: three-byte register frames, registers that read back what was
 // written, and a VD_FZ pulse that starts a burst on each channel from what its
-// motor register holds (PSUM units, the direction bit, the outputs bit). Behind
+// motor register holds (PSUM units, the direction bit, the outputs bit) and its
+// duty register gives the coils their current. Behind
 // each channel is a motor position in PSUM units with hard stops at 0 and at the
 // channel's travel; units driven into a stop are lost. A burst is taken as done
 // at once.
@@ -38,14 +39,20 @@ int fake_writes(void);
 FakeWrite fake_write_at(int i);
 
 // Every VD_FZ pulse, with the units each channel was given and their way as the
-// motor turned (+1 up, -1 down, 0 no burst).
+// motor turned (+1 up, -1 down, 0 no burst), and the coil duty each channel took
+// at it (0: outputs off).
 typedef struct FakeBurst {
     int units[2];
     int dir[2];
+    int duty[2];
 } FakeBurst;
 int fake_bursts(void);
 FakeBurst fake_burst_at(int i);
 void fake_forget(void);   // the writes and pulses logged so far
+
+// The coil duty a channel carries, taken from its duty register (0x23, 0x28) at
+// the last pulse: 0 while its outputs are off, or before any pulse.
+int fake_duty(int ch);
 
 // The lens behind the chip, per channel (0 AB, 1 CD): where the motor is, its
 // travel (0: no stops), and whether its direction bit is wired the other way.
