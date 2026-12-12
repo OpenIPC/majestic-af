@@ -1,7 +1,7 @@
 // kmotor backend — the pure, hardware-free helpers, exposed so the unit test
 // (tests/kmotor_test.c) can pin the verb and speed mapping and the position
-// arithmetic without a camera. The transport (/dev/motor) and the calibration
-// thread stay private to src/act_kmotor.c.
+// arithmetic without a camera. The transport (/dev/motor) stays private to
+// src/act_kmotor.c, which starts no thread: the driver steps the coils itself.
 //
 // The device is the Xiongmai V200 series' pan/tilt motor driver: the vendor's
 // kmotor.ko, or OpenIPC/openxiongmai's open_motor.ko (drivers/xm_v200_motor),
