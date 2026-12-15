@@ -93,8 +93,9 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   are no diagonals. `/etc/ms32006.conf` describes the chip and the head (`device`,
   `address`, `pan_travel`, `tilt_travel`, `pan_left`, `tilt_up`, `pan_speed` /
   `tilt_speed`, `pan_start_speed` / `tilt_start_speed` and `ramp_steps`,
-  `pan_calibrate_speed` / `tilt_calibrate_speed`, `calibrate`, `calibrate_after_steps`,
-  `calibrate_after_idle_ms`, `restore`, `pos_file`, `preset_file`); without it
+  `pan_calibrate_speed` / `tilt_calibrate_speed`, `calibrate_over`, `calibrate`,
+  `calibrate_after_steps`, `calibrate_after_idle_ms`, `restore`, `pos_file`,
+  `preset_file`); without it
   the chip is looked for on `/dev/i2c-2` at 0x10 and no travel is known. A move
   starts slow and climbs, since a tilt motor lifting the head stalls when started at
   speed, and runs as short counted segments, so a stop lands within about 250 ms.

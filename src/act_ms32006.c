@@ -682,10 +682,10 @@ static int cal_target_locked(int axis) {
 // seeks the bottom stop, the way gravity helps it), then to s_cal_back where
 // it is given and to home (preset_target) otherwise. The axes meet their stops
 // first, pan before tilt, and then go where they go, so an axis added on the
-// way is taken in turn. The seek is one bounded run of the travel and
-// MS6_CALIBRATE_OVER more at the calibration rate, so the stop is met once
-// and not ground into. Called without s_mu; marks each axis known as it
-// arrives, and every axis it did not finish lost.
+// way is taken in turn. The seek is one bounded run of the travel and an
+// eighth more at the calibration rate, so the stop is met once and not ground
+// into. Called without s_mu; marks each axis known as it arrives, and every
+// axis it did not finish lost.
 static void calibrate(void) {
     bool ok = true;
     for (;;) {
@@ -707,7 +707,7 @@ static void calibrate(void) {
             break;
         }
         if (to < 0) {
-            ok = seek(a, -1, ms6_calibrate_steps(s_cfg.travel[a]), ms6_calibrate_hz(&s_cfg, a));
+            ok = seek(a, -1, ms6_seek_steps(&s_cfg, a), ms6_calibrate_hz(&s_cfg, a));
             if (!ok) {
                 break;
             }

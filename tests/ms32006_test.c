@@ -202,8 +202,17 @@ TEST clamp_position_and_calibration_arithmetic(void) {
     ASSERT_EQ(1000, ms6_clamp(0, 1, 1000, 7360));
     ASSERT_EQ(60, ms6_clamp(7300, 1, 1000, 7360));
     ASSERT_EQ(1000, ms6_clamp(0, -1, 1000, 0));   // no travel: no limit
-    ASSERT_EQ(7460, ms6_calibrate_steps(7360));
+    ASSERT_EQ(8288, ms6_calibrate_steps(7360));
     ASSERT_EQ(0, ms6_calibrate_steps(0));
+    Ms6Config slow = c;
+    slow.speed[MS6_TILT] = 350;
+    ASSERT_EQ(600, ms6_calibrate_hz(&slow, MS6_PAN));
+    ASSERT_EQ(350, ms6_calibrate_hz(&slow, MS6_TILT));
+    slow.calibrate_speed[MS6_TILT] = 1200;   // the board's own rate is taken as written
+    ASSERT_EQ(1200, ms6_calibrate_hz(&slow, MS6_TILT));
+    ASSERT_EQ(8288, ms6_seek_steps(&slow, MS6_PAN));
+    slow.calibrate_over = 100;
+    ASSERT_EQ(7460, ms6_seek_steps(&slow, MS6_PAN));
     ASSERT_EQ(-1.0, ms6_norm_pos(&c, MS6_PAN, 0));
     ASSERT_EQ(0.0, ms6_norm_pos(&c, MS6_PAN, 3680));
     ASSERT_EQ(1.0, ms6_norm_pos(&c, MS6_TILT, 1240));
