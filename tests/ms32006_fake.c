@@ -19,6 +19,7 @@ static unsigned char status_base;
 static char device[64];
 static int address;
 static int fail_in;
+static bool fail_running, fail_arm_clear;
 static int late_pct;
 
 static struct {
@@ -40,7 +41,7 @@ static FakeRun run_log[LOG_MAX];
 static int run_n;
 static FakePulse pulse_log[64];
 static int pulse_n;
-static bool coil_both, coil_running, go_running;
+static bool coil_both, coil_running, go_running, arm_running;
 
 static struct {
     long long at_us;
@@ -194,6 +195,10 @@ static void write_mode(unsigned char val) {
 }
 
 static bool failing(void) {
+    if (fail_running && any_running()) {
+        fail_running = false;
+        return true;
+    }
     if (fail_in < 0) {
         return false;
     }
@@ -247,6 +252,13 @@ static bool f_write(unsigned char reg, unsigned char val) {
     tick(XFER_US);
     pthread_mutex_lock(&mu);
     bool ok = is_open && !failing() && reg < 16;
+    for (int a = 0; a < MS6_AXES && ok; a++) {
+        if (reg == MS6_REG_ARM(a) && val == 0 && fail_arm_clear) {
+            fail_arm_clear = ok = false;
+        } else if (reg == MS6_REG_ARM(a) && ax[a].running) {
+            arm_running = true;
+        }
+    }
     if (ok) {
         if (write_n < LOG_MAX) {
             FakeWrite w = {reg, val, now_us};
@@ -288,7 +300,8 @@ void fake_reset(void) {
     fail_in = -1;
     late_pct = 100;
     write_n = run_n = pulse_n = 0;
-    coil_both = coil_running = go_running = false;
+    coil_both = coil_running = go_running = arm_running = false;
+    fail_running = fail_arm_clear = false;
     for (int a = 0; a < MS6_AXES; a++) {
         ax[a].last_end_us = LLONG_MIN / 2;
     }
@@ -409,6 +422,7 @@ FakePulse fake_pulse_at(int i) {
 bool fake_coil_both(void) { return coil_both; }
 bool fake_coil_while_running(void) { return coil_running; }
 bool fake_go_while_running(void) { return go_running; }
+bool fake_arm_while_running(void) { return arm_running; }
 
 bool fake_holding(int axis) {
     pthread_mutex_lock(&mu);
@@ -455,6 +469,18 @@ void fake_stall_above(int axis, int hz) {
 void fake_fail_after(int transfers) {
     pthread_mutex_lock(&mu);
     fail_in = transfers;
+    pthread_mutex_unlock(&mu);
+}
+
+void fake_fail_once_running(void) {
+    pthread_mutex_lock(&mu);
+    fail_running = true;
+    pthread_mutex_unlock(&mu);
+}
+
+void fake_fail_once_arm_clear(void) {
+    pthread_mutex_lock(&mu);
+    fail_arm_clear = true;
     pthread_mutex_unlock(&mu);
 }
 

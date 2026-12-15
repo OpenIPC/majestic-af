@@ -1393,6 +1393,64 @@ TEST a_stuck_chip_is_left_alone(void) {
     PASS();
 }
 
+// One read fails while a count runs and the bus works again: the motor is
+// switched off only once the count has ended.
+TEST a_read_lost_mid_count_waits_for_the_count_to_end(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_fail_once_running();
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 500, 0));
+    wait_idle();
+    ASSERT(logged("does not answer"));
+    ASSERT_FALSE(fake_arm_while_running());
+    ASSERT_FALSE(fake_go_while_running());
+    ASSERT(released(MS6_PAN));
+    PASS();
+}
+
+// The first axis of a go-to cannot be switched off: the count of the second
+// is dropped, so the chip answering again starts nothing.
+TEST a_failed_switch_off_ends_the_go_to(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    fake_stops(7360, 1240);
+    ASSERT(open_idle());
+    ASSERT(ACT.preset(PTZ_PRESET_SET, 2));
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 800, 0));
+    wait_idle();
+    ASSERT(ACT.move_steps(PTZ_DOWN, 300, 0));
+    wait_idle();
+    fake_fail_once_arm_clear();
+    ASSERT(ACT.preset(PTZ_PRESET_GO, 2));
+    wait_idle();
+    ASSERT(logged("stopped answering while the"));
+    ASSERT(fake_head(MS6_PAN) != 3680 || fake_head(MS6_TILT) != 620);
+    int runs = fake_runs();
+    fake_advance_ms(20000);
+    ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
+    wait_idle();
+    ASSERT(ACT.admits(PTZ_RIGHT));
+    ASSERT_EQ(runs, fake_runs());
+    PASS();
+}
+
+// A start-up that cannot switch pan off still switches tilt off and clears
+// the coil before it gives up, and the next attempt switches pan off.
+TEST a_failed_start_up_switches_off_what_it_can(void) {
+    setup(TRAVEL, NULL);
+    fake_poke(MS6_REG_CTRL, MS6_ICR_NIGHT);
+    fake_energise(MS6_TILT);
+    fake_fail_once_arm_clear();
+    ASSERT_FALSE(ACT.open());
+    ASSERT(released(MS6_TILT));
+    ASSERT_EQ(0, fake_reg(MS6_REG_CTRL) & MS6_ICR_BITS);
+    fake_advance_ms(20000);   // past the wait between two attempts
+    ASSERT(open_idle());
+    ASSERT(released(MS6_PAN));
+    PASS();
+}
+
 // What the head carries: pan, tilt, stop and the filter; no diagonals (one
 // axis runs at a time), no zoom or focus.
 TEST what_the_head_carries(void) {
@@ -1946,6 +2004,9 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(close_switches_the_motors_off);
     RUN_TEST(a_move_that_did_not_run_switches_its_motor_off);
     RUN_TEST(a_stuck_chip_is_left_alone);
+    RUN_TEST(a_read_lost_mid_count_waits_for_the_count_to_end);
+    RUN_TEST(a_failed_switch_off_ends_the_go_to);
+    RUN_TEST(a_failed_start_up_switches_off_what_it_can);
     RUN_TEST(what_the_head_carries);
     RUN_TEST(an_operator_calibration_ends_at_home);
     RUN_TEST(a_second_request_starts_no_second_seek);

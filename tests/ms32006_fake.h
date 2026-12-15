@@ -67,10 +67,12 @@ int fake_pulses(void);
 FakePulse fake_pulse_at(int i);
 
 // Things that must never happen: both coil bits at once, a coil bit set while
-// a motor runs, a GO written for an indexer that is stepping.
+// a motor runs, a GO or an arm register written for an indexer that is
+// stepping.
 bool fake_coil_both(void);
 bool fake_coil_while_running(void);
 bool fake_go_while_running(void);
+bool fake_arm_while_running(void);
 
 // Whether the outputs of `axis` carry current. A GO energises them when the
 // arm register has its arm bit set, with a count or without one, and switches
@@ -93,6 +95,10 @@ void fake_stall_above(int axis, int hz);
 // Faults. The bus fails every transfer after `transfers` more (-1: never). A
 // stuck chip never ends a count.
 void fake_fail_after(int transfers);
+// One transfer fails and the bus works again: the next one made while a count
+// runs, or the next write of 0 to an arm register.
+void fake_fail_once_running(void);
+void fake_fail_once_arm_clear(void);
 void fake_stick(bool on);
 // Every count takes `pct` percent of the time its period says (100: as it
 // says), as a chip whose clock runs slow would.
