@@ -83,6 +83,8 @@ enum { MS6_PAN = 0, MS6_TILT = 1, MS6_AXES = 2 };
 // lost steps when started above about 1200 and has not been run below 100.
 #define MS6_SPEED_MIN 100
 #define MS6_SPEED_MAX 1200
+// Steps the calibration seek runs past the travel, all against the stop.
+#define MS6_CALIBRATE_OVER 100
 // The wait between releasing the reset and the first write after it.
 #define MS6_RESET_MS 50
 
@@ -106,8 +108,7 @@ typedef struct Ms6Config {
     int start_speed[MS6_AXES];
     int ramp_steps;
     // Calibration drives each axis into its mechanical stop, which is the only
-    // reference this head has. It runs at this rate, and never faster than
-    // the axis runs (ms6_calibrate_hz()).
+    // reference this head has. It runs at this rate (ms6_calibrate_hz()).
     int calibrate_speed[MS6_AXES];
     // Calibrate at open when no position could be restored. Off unless the board
     // asks: nothing drives the head into its stops unprompted.
@@ -184,8 +185,7 @@ int ms6_dir_bit(const Ms6Config *c, int axis, int dir);
 // under MS6_SPEED_MIN.
 int ms6_speed_hz(const Ms6Config *c, int axis, int speed);
 
-// The rate the calibration seek runs an axis at: calibrate_speed, or the axis's own top
-// rate when that is slower still.
+// The rate the calibration seek runs an axis at.
 int ms6_calibrate_hz(const Ms6Config *c, int axis);
 
 // A move is a chain of counted segments: the chip is given a count and runs
@@ -219,8 +219,8 @@ long ms6_step_ms(const Ms6Config *c, int axis, int speed);
 // A travel of 0 (unknown) allows the whole move.
 int ms6_clamp(int pos, int dir, int want, int travel);
 
-// The steps of the calibration seek on an axis: its travel and an eighth more, so
-// the head reaches the stop wherever it was left.
+// The steps of the calibration seek on an axis: its travel and MS6_CALIBRATE_OVER
+// more, so the head reaches the stop wherever it was left.
 int ms6_calibrate_steps(int travel);
 
 // How long a segment may run before the chip is taken for stuck: this many

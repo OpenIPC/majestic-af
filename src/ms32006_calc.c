@@ -238,7 +238,7 @@ int ms6_speed_hz(const Ms6Config *c, int axis, int speed) {
 }
 
 int ms6_calibrate_hz(const Ms6Config *c, int axis) {
-    return c->calibrate_speed[axis] < c->speed[axis] ? c->calibrate_speed[axis] : c->speed[axis];
+    return c->calibrate_speed[axis];
 }
 
 // The rate the ramp allows `n` steps from one of its ends.
@@ -299,7 +299,7 @@ int ms6_clamp(int pos, int dir, int want, int travel) {
     return want < room ? want : room;
 }
 
-int ms6_calibrate_steps(int travel) { return travel > 0 ? travel + travel / 8 + 8 : 0; }
+int ms6_calibrate_steps(int travel) { return travel > 0 ? travel + MS6_CALIBRATE_OVER : 0; }
 
 long long ms6_segment_max_us(Ms6Segment s) {
     return MS6_STUCK_MS * 1000LL + MS6_STUCK_TIMES * ms6_run_us(s.count, s.hz) +
