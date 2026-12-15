@@ -1047,8 +1047,9 @@ static void *step_thread(void *arg) {
             if (focus_still_locked()) continue;
             ms_log_positions();
             if (!s_resting) {
-                // An autofocus pass steps a frame or two apart, and its lens is not
-                // taken down to DUTY_REST between steps.
+                // A lens still for REST_AFTER_MS is at rest, which includes the wait
+                // between the measured steps of an autofocus pass. The outputs stay
+                // enabled at DUTY_REST, so the position holds.
                 struct timespec ts;
                 clock_gettime(CLOCK_REALTIME, &ts);
                 ts.tv_nsec += REST_AFTER_MS * 1000000L;

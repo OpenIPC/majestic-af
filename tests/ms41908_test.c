@@ -393,7 +393,12 @@ TEST close_during_a_move_lowers_the_current(void) {
     ASSERT(ACT.open());
     wait_idle();
     ASSERT(ACT.emit(PTZ_TELE, 0));
-    while (fake_duty(0) != 0xD0) msleep(1);
+    bool moving = false;
+    for (int i = 0; i < 2000 && !moving; i++) {
+        moving = fake_duty(0) == 0xD0;
+        if (!moving) msleep(1);
+    }
+    ASSERT(moving);
     ACT.close();
     ASSERT_EQ(0x4A, fake_duty(0));
     ASSERT_EQ(0x4A, fake_duty(1));
