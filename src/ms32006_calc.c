@@ -169,9 +169,8 @@ long long ms6_run_us(int count, int hz) {
     return (long long)count * ms6_period(hz) * 128 * 1000000 / MS6_CLOCK_HZ;
 }
 
-unsigned char ms6_arm_byte(unsigned char old, int dir_bit, int count) {
-    return (unsigned char)((old & MS6_ARM_KEEP) | MS6_ARM | (dir_bit ? MS6_DIR : 0) |
-                           ((count >> 8) & 0x0F));
+unsigned char ms6_arm_byte(int dir_bit, int count) {
+    return (unsigned char)(MS6_ARM | (dir_bit ? MS6_DIR : 0) | ((count >> 8) & 0x0F));
 }
 
 unsigned char ms6_count_lo(int count) { return (unsigned char)(count & 0xFF); }

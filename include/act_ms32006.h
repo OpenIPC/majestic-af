@@ -49,7 +49,7 @@ enum { MS6_PAN = 0, MS6_TILT = 1, MS6_AXES = 2 };
 #define MS6_REG_PERIOD_LO(a) ((a) ? 0x05 : 0x01)   // step period, low byte
 #define MS6_REG_PERIOD_HI(a) ((a) ? 0x06 : 0x02)   // period bits 13..8; bits 7..6 kept
 #define MS6_REG_COUNT_LO(a) ((a) ? 0x07 : 0x03)    // step count, low byte
-#define MS6_REG_ARM(a) ((a) ? 0x08 : 0x04)         // arm, direction, count bits 11..8; bits 5..4 kept
+#define MS6_REG_ARM(a) ((a) ? 0x08 : 0x04)         // arm, direction, count bits 11..8
 #define MS6_REG_CTRL 0x09                          // GO bits and the filter coil
 #define MS6_REG_STATUS(a) ((a) ? 0x0D : 0x0B)      // 0x80 idle, 0x90 running
 #define MS6_REG_COUNTER(a) ((a) ? 0x0E : 0x0C)     // steps done, low byte
@@ -76,7 +76,6 @@ enum { MS6_PAN = 0, MS6_TILT = 1, MS6_AXES = 2 };
 #define MS6_CLOCK_HZ 15000000L
 #define MS6_PERIOD_MAX 0x3FFF
 #define MS6_COUNT_MAX 0x0FFF
-#define MS6_ARM_KEEP 0x30   // the bits of the arm register that are not arm, direction or count
 // The longest ramp a board file may ask for, in steps.
 #define MS6_RAMP_MAX 0x3FFF
 // The rates a board file may ask for. The one head this was written against
@@ -144,10 +143,9 @@ void ms6_period_bytes(int hz, unsigned char old_hi, unsigned char *lo, unsigned 
 long long ms6_run_us(int count, int hz);
 
 // The arm register for a move of `count` steps (0..MS6_COUNT_MAX) with the
-// direction bit `dir_bit`, and the count's low byte beside it. `old` is the
-// arm register as read: its bits 5..4 are kept as found, as the vendor
-// firmware keeps them.
-unsigned char ms6_arm_byte(unsigned char old, int dir_bit, int count);
+// direction bit `dir_bit`, and the count's low byte beside it. Bits 5..4 are
+// written as 0, as the vendor firmware writes them.
+unsigned char ms6_arm_byte(int dir_bit, int count);
 unsigned char ms6_count_lo(int count);
 
 // The control register with the GO bit of `axis` added to what was read, and
