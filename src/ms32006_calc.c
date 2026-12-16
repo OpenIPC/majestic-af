@@ -23,8 +23,7 @@ void ms6_config_defaults(Ms6Config *c) {
     c->start_speed[MS6_PAN] = 350;
     c->start_speed[MS6_TILT] = 350;
     c->ramp_steps = 600;
-    c->calibrate_speed[MS6_PAN] = 600;
-    c->calibrate_speed[MS6_TILT] = 400;
+    c->calibrate_over = -1;
     c->calibrate = false;
     c->restore = true;
     c->calibrate_after_steps = 0;
@@ -116,6 +115,7 @@ bool ms6_config_line(Ms6Config *c, const char *line) {
         {"restore", 0, 1},
         {"calibrate_after_steps", 0, 10000000},
         {"calibrate_after_idle_ms", 1000, 3600000},
+        {"calibrate_over", 0, 100000},
     };
     for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
         if (strlen(keys[i].key) != klen || strncmp(keys[i].key, line, klen)) {
@@ -142,6 +142,7 @@ bool ms6_config_line(Ms6Config *c, const char *line) {
         case 13: c->restore = v != 0; break;
         case 14: c->calibrate_after_steps = (int)v; break;
         case 15: c->calibrate_after_idle_ms = (int)v; break;
+        case 16: c->calibrate_over = (int)v; break;
         }
         return true;
     }
@@ -237,7 +238,11 @@ int ms6_speed_hz(const Ms6Config *c, int axis, int speed) {
 }
 
 int ms6_calibrate_hz(const Ms6Config *c, int axis) {
-    return c->calibrate_speed[axis] < c->speed[axis] ? c->calibrate_speed[axis] : c->speed[axis];
+    if (c->calibrate_speed[axis] > 0) {
+        return c->calibrate_speed[axis];
+    }
+    int hz = axis == MS6_TILT ? 400 : 600;
+    return hz < c->speed[axis] ? hz : c->speed[axis];
 }
 
 // The rate the ramp allows `n` steps from one of its ends.
@@ -300,6 +305,14 @@ int ms6_clamp(int pos, int dir, int want, int travel) {
 
 int ms6_calibrate_steps(int travel) { return travel > 0 ? travel + travel / 8 + 8 : 0; }
 
+int ms6_seek_steps(const Ms6Config *c, int axis) {
+    int travel = c->travel[axis];
+    if (travel <= 0 || c->calibrate_over < 0) {
+        return ms6_calibrate_steps(travel);
+    }
+    return travel + c->calibrate_over;
+}
+
 long long ms6_segment_max_us(Ms6Segment s) {
     return MS6_STUCK_MS * 1000LL + MS6_STUCK_TIMES * ms6_run_us(s.count, s.hz) +
            MS6_STUCK_MS * 1000LL + MS6_SEGMENT_SLACK_MS * 1000LL;
@@ -324,7 +337,7 @@ long ms6_calibrate_ms(const Ms6Config *c, int axis) {
     if (travel <= 0) {
         return 0;
     }
-    long long us = counted_us(c, axis, ms6_calibrate_hz(c, axis), ms6_calibrate_steps(travel)) +
+    long long us = counted_us(c, axis, ms6_calibrate_hz(c, axis), ms6_seek_steps(c, axis)) +
                    counted_us(c, axis, c->speed[axis], travel);
     return (long)((us + 999) / 1000);
 }

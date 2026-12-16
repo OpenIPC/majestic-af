@@ -105,9 +105,11 @@ typedef struct Ms6Config {
     int start_speed[MS6_AXES];
     int ramp_steps;
     // Calibration drives each axis into its mechanical stop, which is the only
-    // reference this head has. It runs at this rate, and never faster than
-    // the axis runs (ms6_calibrate_hz()).
+    // reference this head has. 0 is a board that set no rate (ms6_calibrate_hz()).
     int calibrate_speed[MS6_AXES];
+    // Steps the seek runs past the travel, all of them against the stop when
+    // the head lost none on the way. -1 is a board that set none.
+    int calibrate_over;
     // Calibrate at open when no position could be restored. Off unless the board
     // asks: nothing drives the head into its stops unprompted.
     bool calibrate;
@@ -182,8 +184,9 @@ int ms6_dir_bit(const Ms6Config *c, int axis, int dir);
 // under MS6_SPEED_MIN.
 int ms6_speed_hz(const Ms6Config *c, int axis, int speed);
 
-// The rate the calibration seek runs an axis at: calibrate_speed, or the axis's own top
-// rate when that is slower still.
+// The rate the calibration seek runs an axis at: calibrate_speed as the board
+// set it. A board that set none gets 600 on pan and 400 on tilt, and no more
+// than the axis's top rate, so lowering that slows the seek too.
 int ms6_calibrate_hz(const Ms6Config *c, int axis);
 
 // A move is a chain of counted segments: the chip is given a count and runs
@@ -220,6 +223,9 @@ int ms6_clamp(int pos, int dir, int want, int travel);
 // The steps of the calibration seek on an axis: its travel and an eighth more, so
 // the head reaches the stop wherever it was left.
 int ms6_calibrate_steps(int travel);
+
+// The same for a board: its travel and calibrate_over where the board set one.
+int ms6_seek_steps(const Ms6Config *c, int axis);
 
 // How long a segment may run before the chip is taken for stuck: this many
 // times the time its count takes, and MS6_STUCK_MS more. A segment also waits

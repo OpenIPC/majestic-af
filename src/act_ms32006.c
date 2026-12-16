@@ -764,7 +764,7 @@ static void calibrate(void) {
             break;
         }
         if (to < 0) {
-            ok = seek(a, -1, ms6_calibrate_steps(s_cfg.travel[a]), ms6_calibrate_hz(&s_cfg, a));
+            ok = seek(a, -1, ms6_seek_steps(&s_cfg, a), ms6_calibrate_hz(&s_cfg, a));
             if (!ok) {
                 break;
             }
