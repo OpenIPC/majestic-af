@@ -184,6 +184,14 @@ long motion_engine_pulse(int dir, long ms);
 bool motion_can_focus(void);
 bool motion_focus_stepper(long *steps, long *backlash_steps);
 int  motion_focus_step(int dir, int n);
+// The most microsteps one timed burst takes, or 0 when the actuator has no timed step.
+int  motion_focus_timed_max(void);
+// One timed burst (Actuator.focus_step_timed); -1 if the wire is not ours.
+int  motion_focus_step_timed(int dir, int n, long rot_us);
+// Actuator.focus_sweep_lag_x100, or 0 when the actuator has no timed step.
+int  motion_focus_sweep_lag(void);
+// Actuator.focus_expected, or -1.
+int  motion_focus_expected(void);
 bool motion_focus_home(void);
 int  motion_focus_pos(void);
 // The way focus last moved (+1 FAR, -1 NEAR, 0 not known): see Actuator.focus_last_dir.

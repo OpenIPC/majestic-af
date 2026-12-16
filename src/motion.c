@@ -732,6 +732,39 @@ int motion_focus_step(int dir, int n) {
     return a->focus_step(dir, n);
 }
 
+int motion_focus_timed_max(void) {
+    pthread_mutex_lock(&mo_mu);
+    const Actuator *a = mo_act;
+    int n = mo_open && a && a->focus_step_timed ? a->focus_step_timed_max : 0;
+    pthread_mutex_unlock(&mo_mu);
+    return n;
+}
+
+int motion_focus_step_timed(int dir, int n, long rot_us) {
+    pthread_mutex_lock(&mo_mu);
+    const Actuator *a = mo_act;
+    bool ok = mo_open && a && a->focus_step_timed && mo_verb == PTZ_STOP;
+    pthread_mutex_unlock(&mo_mu);
+    if (!ok) return -1;
+    return a->focus_step_timed(dir, n, rot_us);
+}
+
+int motion_focus_sweep_lag(void) {
+    pthread_mutex_lock(&mo_mu);
+    const Actuator *a = mo_act;
+    int n = mo_open && a && a->focus_step_timed ? a->focus_sweep_lag_x100 : 0;
+    pthread_mutex_unlock(&mo_mu);
+    return n;
+}
+
+int motion_focus_expected(void) {
+    pthread_mutex_lock(&mo_mu);
+    const Actuator *a = mo_act;
+    bool ok = mo_open && a && a->focus_expected;
+    pthread_mutex_unlock(&mo_mu);
+    return ok ? a->focus_expected() : -1;
+}
+
 // Take an absolute focus reference (ram to the near stop). false if unavailable or refused.
 bool motion_focus_home(void) {
     pthread_mutex_lock(&mo_mu);

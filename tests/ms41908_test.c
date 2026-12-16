@@ -531,6 +531,24 @@ TEST focus_backlash_is_the_boards_while_it_gives_one(void) {
     PASS();
 }
 
+// A timed step is one burst, held to what one burst may take, and counted as
+// it is started: the sweep's next frame is what waits it out.
+TEST a_timed_step_is_one_burst(void) {
+    open_board();
+    ASSERT(ACT.open());
+    wait_idle();
+    ASSERT(ACT.focus_step_timed != NULL);
+    ASSERT(ACT.focus_step_timed_max > 0);
+    int before = ACT.focus_pos();
+    int moved = ACT.focus_step_timed(+1, 1000, 30000);
+    ASSERT_EQ(ACT.focus_step_timed_max, moved);
+    ASSERT_EQ(before + moved, ACT.focus_pos());
+    moved = ACT.focus_step_timed(-1, 3, 30000);
+    ASSERT_EQ(3, moved);
+    ASSERT_EQ(before + ACT.focus_step_timed_max - 3, ACT.focus_pos());
+    PASS();
+}
+
 TEST full_track_table_loads(void) {
     char text[2048];
     size_t at = (size_t)snprintf(text, sizeof text, "%s", BOARD);
@@ -878,6 +896,7 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(reopened_lens_stays_where_it_was);
     RUN_TEST(a_zoom_ratio_under_2x_is_a_lens);
     RUN_TEST(focus_backlash_is_the_boards_while_it_gives_one);
+    RUN_TEST(a_timed_step_is_one_burst);
     RUN_TEST(full_track_table_loads);
     RUN_TEST(failed_pulse_is_not_counted);
     RUN_TEST(rewired_lens_homes_again);

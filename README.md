@@ -284,6 +284,7 @@ the backend was written for.
 | `lensTrack` | empty | zoom-to-focus table, `zoom:focus,...` in steps from the home stops, zoom ascending |
 | `lensFocusBacklash` | 0 | steps of slack in the focus gear on a reversal, which autofocus takes up when it lands; 0 is the built-in estimate (80) |
 | `lensZoomOvershoot` | 0 | steps a zoom-out is carried on past where it stops and brought back, to take up the zoom gear's slack; 0 is off |
+| `lensSweepLag` | 0 | frames between a focus position and the focus reading that shows it, in hundredths (205 is 2.05 frames); set, autofocus sweeps the lens and reads every frame where the core has a frame clock; 0 is off |
 
 With a `lensTrack` table, focus follows every zoom along the table (straight lines
 between its points, flat past its ends), on the same VD_FZ pulses as the zoom. A

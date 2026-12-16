@@ -212,6 +212,21 @@ const Setting SET_LENS_FOCUS_BACKLASH = INT("lensFocusBacklash", 0, 0, 1000, "st
     "Lens focus backlash", "MS41908 lens only: steps of slack in the focus gear on a reversal, "
     "which autofocus takes up when it lands. 0: the built-in estimate.");
 
+// The search that moves the lens once a frame and reads every frame (afsweep):
+// off unless the board measured how late the statistic shows the lens.
+const Setting SET_LENS_SWEEP_LAG = INT("lensSweepLag", 0, 0, 1000, "1/100 frame",
+    "Lens sweep lag", "MS41908 lens only: frames between a focus position and the focus "
+    "reading that shows it, in hundredths (205: 2.05 frames). Set, autofocus sweeps the "
+    "lens once and reads every frame, where the core has a frame clock. 0: off.");
+
+const Setting SET_LENS_SWEEP_STEP_HZ = INT("lensSweepStepHz", 400, 50, 2000, "steps/s",
+    "Lens sweep step rate", "MS41908 lens only: the focus steps a second the motor keeps "
+    "count at during a sweep.");
+
+const Setting SET_LENS_SWEEP_TURN = INT("lensSweepTurn", 75, 10, 95, "%",
+    "Lens sweep burst", "MS41908 lens only: how much of each frame a sweep's burst turns "
+    "for. The lag was measured with it.");
+
 const Setting SET_LENS_TRACK = STRING("lensTrack", "", NULL, "Lens focus tracking",
     "MS41908 lens only: focus for zoom positions, zoom:focus,... in steps from the home "
     "stops, zoom ascending. Focus follows the zoom along it. Empty: none.");
@@ -403,6 +418,9 @@ const Setting *const settings_all[] = {
     &SET_LENS_ZOOM_OVERSHOOT,
     &SET_LENS_TRACK,
     &SET_LENS_FOCUS_BACKLASH,
+    &SET_LENS_SWEEP_LAG,
+    &SET_LENS_SWEEP_STEP_HZ,
+    &SET_LENS_SWEEP_TURN,
     &SET_AF_ALGORITHM,
     &SET_AF_FAST,
     &SET_AF_SNAPSHOTS,

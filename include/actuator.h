@@ -206,6 +206,16 @@ typedef struct Actuator {
     long focus_steps;            // full near<->far focus travel, microsteps
     long focus_backlash_steps;   // gear slack on a reversal, microsteps (best estimate)
     int (*focus_step)(int dir, int n);
+    // One burst of at most focus_step_timed_max microsteps that turns for rot_us and returns when
+    // it has, for a search that moves once a frame (afsweep). NULL where the backend cannot.
+    int (*focus_step_timed)(int dir, int n, long rot_us);
+    int focus_step_timed_max;
+    // Frames between a focus position and the statistic that shows it, x100. 0: not measured
+    // for this board, and afsweep stays off.
+    int focus_sweep_lag_x100;
+    // Where focus is expected for the current zoom, microsteps, or -1 when not known. NULL
+    // where the backend has no such table.
+    int (*focus_expected)(void);
     bool (*focus_home)(void);
     int (*focus_pos)(void);
     // The way focus last moved: +1 FAR, -1 NEAR, 0 not known. The gear slack sits on the other
