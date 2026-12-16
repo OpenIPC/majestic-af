@@ -21,7 +21,24 @@ typedef struct {
     unsigned top, floor;
     unsigned seed;
     long frames;
+    bool lobe;           // the statistic follows LOBE in place of the crest
 } Lens;
+
+// The statistic of a lens in a dark room at a sensor gain of 45, by steps from best focus:
+// measured. The far side has a shelf at a third of the peak, with a dip 25 steps wide in front of the peak.
+static const struct { int d; unsigned v; } LOBE[] = {
+    {-170, 186}, {-110, 202}, {-100, 240}, {-90, 303}, {-80, 357}, {-70, 470}, {-60, 607},
+    {-50, 762},  {-40, 1037}, {-30, 1485}, {-20, 2178}, {-10, 2838}, {0, 2900},  {10, 2400},
+    {20, 1500},  {28, 900},   {38, 720},   {50, 1000},  {60, 1080},  {93, 1000}};
+
+static double lobe_at(double d) {
+    const int n = sizeof LOBE / sizeof *LOBE;
+    if (d <= LOBE[0].d) return LOBE[0].v;
+    for (int i = 1; i < n; i++)
+        if (d <= LOBE[i].d)
+            return LOBE[i - 1].v + (LOBE[i].v - (double)LOBE[i - 1].v) * (d - LOBE[i - 1].d) / (LOBE[i].d - LOBE[i - 1].d);
+    return LOBE[n - 1].v;
+}
 
 static void lens_init(Lens *l, long count, long peak, unsigned top, unsigned floor) {
     memset(l, 0, sizeof *l);
@@ -61,7 +78,7 @@ static unsigned io_fv(void *ctx) {
     int k = LAG_X100 / 100, frac = LAG_X100 % 100;
     double at = l->hist[k] + (l->hist[k + 1] - l->hist[k]) * (frac / 100.0);
     double d = (at - l->peak) / l->width;
-    double v = l->floor + (l->top - l->floor) / (1.0 + d * d);
+    double v = l->lobe ? lobe_at(at - l->peak) : l->floor + (l->top - l->floor) / (1.0 + d * d);
     l->seed = l->seed * 1103515245u + 12345u;
     double noise = ((l->seed >> 16) % 61) / 1000.0 - 0.03;
     return (unsigned)(v * (1.0 + noise));
@@ -137,7 +154,41 @@ TEST lands_on_a_narrow_peak(void) {
     PASS();
 }
 
+// A dip in front of the peak does not end the pass on the shelf before it, whatever the noise.
+TEST passes_a_shelf_and_dip_before_the_peak(void) {
+    for (unsigned seed = 1; seed <= 40; seed++) {
+        Lens l;
+        lens_init(&l, 267 + 75, 267, 0, 0);
+        l.lobe = true;
+        l.seed = seed;
+        AfSweepIO io = IO;
+        io.ctx = &l;
+        AfSweepParams p = params(-1);
+        p.per_frame = 10;
+        ASSERT(afsweep_run(&io, &p));
+        ASSERT_IN_RANGE(267, l.lens, 5);
+    }
+    PASS();
+}
+
+// Noise on a flat stretch far from the peak does not read as a fall that turns the sweep round.
+TEST noise_far_from_the_peak_does_not_turn_the_sweep(void) {
+    for (unsigned seed = 1; seed <= 40; seed++) {
+        Lens l;
+        lens_init(&l, 20, 600, 3000, 300);
+        l.seed = seed;
+        AfSweepIO io = IO;
+        io.ctx = &l;
+        AfSweepParams p = params(1);
+        ASSERT(afsweep_run(&io, &p));
+        ASSERT_IN_RANGE(600, l.lens, 4);
+    }
+    PASS();
+}
+
 SUITE(afsweep_suite) {
+    RUN_TEST(passes_a_shelf_and_dip_before_the_peak);
+    RUN_TEST(noise_far_from_the_peak_does_not_turn_the_sweep);
     RUN_TEST(lands_on_a_narrow_peak);
     RUN_TEST(lands_on_the_peak_from_both_sides);
     RUN_TEST(noise_finds_nothing_and_returns);

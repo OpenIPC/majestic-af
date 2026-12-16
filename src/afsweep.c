@@ -5,6 +5,9 @@
 // Frames read after the landing. The last two are averaged for the result; the ones before
 // them still show the lens moving.
 #define SETTLE_FRAMES 4
+// How far the lens goes on after a fall that may be a dip in front of the peak. In a dark room a
+// shelf at a third of the peak ended in a dip 25 steps wide, measured.
+#define DIP_STEPS 50
 #define REC_MAX 1024
 
 typedef struct {
@@ -47,7 +50,10 @@ static void go(S *s, int dir, long n) {
 static int sweep(S *s, int dir, int per_frame, long limit, long *peak_x100, unsigned *peak, bool *narrow) {
     const long from = s->pos;
     const int lag = (s->p->lag_x100 + 99) / 100;
-    int imax = 0, ended = 0;
+    // A crossing at the landing speed is short and stops at the first fall.
+    const int past = limit > 0 ? 0 : (DIP_STEPS + per_frame - 1) / per_frame;
+    int imax = 0, ended = 0, fell = 0;
+    unsigned low = 0;   // the lowest reading before the highest
     s->n = 0;
     for (;;) {
         if (stop(s) || !s->io->wait_frame(s->io->ctx)) return -1;
@@ -56,19 +62,32 @@ static int sweep(S *s, int dir, int per_frame, long limit, long *peak_x100, unsi
         if (s->p->trace) s->p->trace(s->p->trace_ctx, s->pos, v);
         s->rec[s->n].pos = s->pos;
         s->rec[s->n].fv = v;
-        if (v > s->rec[imax].fv) imax = s->n;
+        if (s->n == 0 || v > s->rec[imax].fv) {
+            for (int i = imax; i < s->n; i++)
+                if (i == 0 || s->rec[i].fv < low) low = s->rec[i].fv;
+            imax = s->n;
+            fell = 0;
+        }
         s->n++;
         unsigned top = s->rec[imax].fv;
         // Readings under min_peak are noise and say nothing about the direction.
         bool real = top > 0 && top >= s->p->min_peak;
-        if (real && s->n > lag + 3 && imax <= lag && (unsigned long long)v * 100 < (unsigned long long)top * 95)
-            return 0;
-        if (real && imax > lag && (unsigned long long)v * 100 < (unsigned long long)top * 85) break;
+        // A fall from the start, or from a rise of under 1.3 times, may be a dip with the peak
+        // behind it, so the lens goes on for DIP_STEPS before the fall counts. Noise on a flat
+        // stretch reaches 5% between the highest and the lowest reading.
+        bool rose = imax > lag && (unsigned long long)top * 10 > (unsigned long long)low * 13;
+        if (!fell && real && s->n > lag + 3 &&
+            (unsigned long long)v * 100 < (unsigned long long)top * (imax > lag ? 85 : 90))
+            fell = s->n;
+        if (fell && (rose || s->n - fell >= past)) {
+            if (imax <= lag) return 0;
+            break;
+        }
         if (ended && s->n - ended > lag + 1) {
-            unsigned low = s->rec[0].fv;
+            unsigned least = s->rec[0].fv;
             for (int i = 1; i < s->n; i++)
-                if (s->rec[i].fv < low) low = s->rec[i].fv;
-            if (imax > lag && imax < s->n - 2 && (unsigned long long)top * 10 > (unsigned long long)low * 13 &&
+                if (s->rec[i].fv < least) least = s->rec[i].fv;
+            if (imax > lag && imax < s->n - 2 && (unsigned long long)top * 10 > (unsigned long long)least * 13 &&
                 (unsigned long long)v * 10 < (unsigned long long)top * 9)
                 break;
             return 0;
@@ -124,6 +143,11 @@ bool afsweep_run(const AfSweepIO *io, AfSweepParams *p) {
     int r = sweep(&s, dir, p->per_frame, 0, &peak_x100, &peak, &narrow);
     if (r == 0) {
         dir = -dir;
+        // The next readings still show the lens on its way out.
+        for (int i = 0; i < (p->lag_x100 + 99) / 100 && !stop(&s); i++) {
+            if (!io->wait_frame(io->ctx)) break;
+            p->out_frames++;
+        }
         r = sweep(&s, dir, p->per_frame, 0, &peak_x100, &peak, &narrow);
         p->out_swept = r == 0;
     }
