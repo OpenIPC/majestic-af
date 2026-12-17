@@ -1093,7 +1093,11 @@ enum MotionCalibrate motion_calibrate(void) {
 // and would otherwise stay where it was until the next switch. Nothing is owed
 // once the motors are open and none of them drives a filter.
 static bool night_send_locked(void) {
-    const enum PtzVerb v = mo_night ? PTZ_NIGHT : PTZ_DAY;
+    if (mo_night < 0) {
+        mo_night_owed = false;   // nothing said yet, so nothing to send
+        return false;
+    }
+    const enum PtzVerb v = mo_night > 0 ? PTZ_NIGHT : PTZ_DAY;
     const Actuator *filter = mo_head && mo_head->ircut_follows_night ? mo_head
                            : mo_act && mo_act->ircut_follows_night ? mo_act : NULL;
     const Actuator *a = mo_open ? owner(v) : NULL;
@@ -1102,7 +1106,7 @@ static bool night_send_locked(void) {
         ok = a->emit(v, 0);
         if (!ok && !mo_night_refusal_said) {
             log_w("ptz: %s did not take the %s pulse for night mode; trying again", a->name,
-                  mo_night ? "night" : "day");
+                  mo_night > 0 ? "night" : "day");
             mo_night_refusal_said = true;
         }
     }
