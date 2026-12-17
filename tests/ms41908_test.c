@@ -650,6 +650,7 @@ TEST a_lens_from_its_record_reports_its_own_zoom(void) {
     wait_idle();
     ACT.close();
     write_conf(BOARD);   // the lens record stays
+    ASSERT(ACT.seed_mag(2.5f));   // a figure seeded while closed, kept for the next open
     t_mag = -1.0f;
     log_clear();
     ASSERT(ACT.open());
@@ -666,6 +667,15 @@ TEST a_lens_from_its_record_reports_its_own_zoom(void) {
     ASSERT(ACT.seed_mag(2.5f));   // the engine's figure, from its own file
     ASSERT_IN_RANGE(own, t_mag, 0.001f);
     ASSERT_EQ(zoom * 16, fake_pos(0));   // and the lens stays where it is
+    // Nothing of that figure is kept: a later open with no record to read homes,
+    // and comes back to no zoom the engine once named.
+    ACT.close();
+    unlink(MS_LENS_STATE);
+    log_clear();
+    ASSERT(ACT.open());
+    wait_idle();
+    ASSERT(logged("homing the lens"));
+    ASSERT(logged("homed, zoom at 0 of 1044"));
     PASS();
 }
 
