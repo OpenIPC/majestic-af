@@ -18,6 +18,7 @@
 
 #include "act_ms32006.h"
 #include "actuator.h"
+#include "config_stub.h"
 #include "ms32006_fake.h"
 #include <majestic/log.h>
 
@@ -231,51 +232,76 @@ TEST clamp_position_and_calibration_arithmetic(void) {
     PASS();
 }
 
-// No file: the chip where the one known board has it, no travel, no calibration.
-TEST the_board_file(void) {
+// Nothing set: the chip where the one known board has it, no travel, no
+// calibration. Then a board's head in majestic.yaml.
+TEST the_board_settings(void) {
     Ms6Config c;
-    ms6_config_defaults(&c);
+    cfg_clear();
+    ms6_config_read(&c);
     ASSERT_STR_EQ("/dev/i2c-2", c.device);
     ASSERT_EQ(0x10, c.address);
     ASSERT_EQ(0, c.travel[MS6_PAN]);
+    ASSERT_EQ(1, c.left_bit);
+    ASSERT_EQ(1, c.up_bit);
+    ASSERT_EQ(600, c.speed[MS6_PAN]);
+    ASSERT_EQ(350, c.start_speed[MS6_TILT]);
+    ASSERT_EQ(600, c.ramp_steps);
+    ASSERT_EQ(0, c.calibrate_speed[MS6_PAN]);
+    ASSERT_EQ(-1, c.calibrate_over);
     ASSERT_FALSE(c.calibrate);
     ASSERT(c.restore);
-    ASSERT(ms6_config_line(&c, "# a comment"));
-    ASSERT(ms6_config_line(&c, ""));
-    ASSERT(ms6_config_line(&c, "device = /dev/i2c-1"));
-    ASSERT(ms6_config_line(&c, "address=0x11"));
-    ASSERT(ms6_config_line(&c, "pan_travel=18000"));
-    ASSERT(ms6_config_line(&c, "tilt_travel=3000"));
-    ASSERT(ms6_config_line(&c, "pan_left=0"));
-    ASSERT(ms6_config_line(&c, "tilt_speed=500"));
-    ASSERT(ms6_config_line(&c, "calibrate=1"));
-    ASSERT(ms6_config_line(&c, "restore=0"));
-    ASSERT(ms6_config_line(&c, "pos_file=/mnt/mtd/ms32006.pos"));
+    ASSERT_EQ(0, c.calibrate_after_steps);
+    ASSERT_EQ(30000, c.calibrate_after_idle_ms);
+    ASSERT_STR_EQ(MS6_POS_PATH, c.pos_file);
+    ASSERT_STR_EQ(MS6_PRESET_PATH, c.preset_file);
+    cfg_lines("headDevice=/dev/i2c-1\nheadAddress=0x11\nheadPanTravel=18000\n"
+              "headTiltTravel=3000\nheadPanLeft=false\nheadTiltSpeed=500\n"
+              "headCalibrate=true\nheadRestore=false\nheadPositionFile=/mnt/mtd/ms32006.pos\n"
+              "headRecalibrateSteps=58800\nheadRecalibrateIdleMs=5000\n"
+              "headPresetFile=/mnt/mtd/ms32006.presets\nheadPanCalibrateSpeed=300\n"
+              "headCalibrateOver=40\nheadRampSteps=0\n");
+    ms6_config_read(&c);
     ASSERT_STR_EQ("/dev/i2c-1", c.device);
     ASSERT_EQ(0x11, c.address);
     ASSERT_EQ(18000, c.travel[MS6_PAN]);
     ASSERT_EQ(3000, c.travel[MS6_TILT]);
     ASSERT_EQ(0, c.left_bit);
+    ASSERT_EQ(1, c.up_bit);
     ASSERT_EQ(500, c.speed[MS6_TILT]);
+    ASSERT_EQ(600, c.speed[MS6_PAN]);
     ASSERT(c.calibrate);
     ASSERT_FALSE(c.restore);
     ASSERT_STR_EQ("/mnt/mtd/ms32006.pos", c.pos_file);
-    ASSERT_EQ(0, c.calibrate_after_steps);
-    ASSERT_EQ(30000, c.calibrate_after_idle_ms);
-    ASSERT(ms6_config_line(&c, "calibrate_after_steps=58800"));
-    ASSERT(ms6_config_line(&c, "calibrate_after_idle_ms=5000"));
     ASSERT_EQ(58800, c.calibrate_after_steps);
     ASSERT_EQ(5000, c.calibrate_after_idle_ms);
-    ASSERT_FALSE(ms6_config_line(&c, "calibrate_after_idle_ms=10"));
-    ASSERT(ms6_config_line(&c, "preset_file=/mnt/mtd/ms32006.presets"));
     ASSERT_STR_EQ("/mnt/mtd/ms32006.presets", c.preset_file);
-    // Refused, and the config left as it was.
-    ASSERT_FALSE(ms6_config_line(&c, "pan_speed=5000"));
-    ASSERT_FALSE(ms6_config_line(&c, "tilt_travel=-1"));
-    ASSERT_FALSE(ms6_config_line(&c, "device=i2c-2"));
-    ASSERT_FALSE(ms6_config_line(&c, "frobnicate=1"));
-    ASSERT_FALSE(ms6_config_line(&c, "calibrate"));
-    ASSERT_EQ(3000, c.travel[MS6_TILT]);
+    ASSERT_EQ(300, c.calibrate_speed[MS6_PAN]);
+    ASSERT_EQ(40, c.calibrate_over);
+    ASSERT_EQ(0, c.ramp_steps);
+    PASS();
+}
+
+// A value out of range is the default, a rate the chip cannot run at is the
+// head's own, a path that is not absolute is the default path -- and each is
+// said in the log.
+TEST settings_out_of_range_are_the_defaults(void) {
+    Ms6Config c;
+    cfg_lines("headPanSpeed=50\nheadTiltTravel=-7\nheadDevice=i2c-2\n"
+              "headRecalibrateIdleMs=10\nheadAddress=0x80\n");
+    pthread_mutex_lock(&t_mu);
+    logbuf[0] = 0;
+    pthread_mutex_unlock(&t_mu);
+    ms6_config_read(&c);
+    ASSERT_EQ(600, c.speed[MS6_PAN]);
+    ASSERT_EQ(0, c.travel[MS6_TILT]);
+    ASSERT_STR_EQ("/dev/i2c-2", c.device);
+    ASSERT_EQ(30000, c.calibrate_after_idle_ms);
+    ASSERT_EQ(0x10, c.address);
+    ASSERT(logged("ptz.headPanSpeed=50"));
+    ASSERT(logged("ptz.headTiltTravel=-7"));
+    ASSERT(logged("ptz.headDevice='i2c-2'"));
+    ASSERT(logged("ptz.headRecalibrateIdleMs=10"));
+    ASSERT(logged("ptz.headAddress=128"));
     PASS();
 }
 
@@ -353,7 +379,8 @@ SUITE(ms32006_calc_suite) {
     RUN_TEST(speed_scales_the_top_rate);
     RUN_TEST(the_ramp);
     RUN_TEST(clamp_position_and_calibration_arithmetic);
-    RUN_TEST(the_board_file);
+    RUN_TEST(the_board_settings);
+    RUN_TEST(settings_out_of_range_are_the_defaults);
     RUN_TEST(preset_lines);
     RUN_TEST(what_the_status_says);
     RUN_TEST(the_filter_follows_night_mode);
@@ -362,7 +389,7 @@ SUITE(ms32006_calc_suite) {
 
 // ---- the backend on the model ---------------------------------------------
 
-#define TRAVEL "pan_travel=7360\ntilt_travel=1240\n"
+#define TRAVEL "headPanTravel=7360\nheadTiltTravel=1240\n"
 
 static void write_file(const char *path, const char *text) {
     if (!text) {
@@ -477,7 +504,7 @@ static void setup(const char *board, const char *saved) {
     rep_n = 0;
     logbuf[0] = 0;
     pthread_mutex_unlock(&t_mu);
-    write_file(MS6_CONF_PATH, board);
+    cfg_lines(board);
     write_file(MS6_POS_PATH, saved);
     write_file(MS6_PRESET_PATH, NULL);
 }
@@ -592,7 +619,7 @@ TEST open_switches_the_motors_off(void) {
 // count, in the order and with the bytes of the stock firmware's trace, and
 // at its end the motor switched off.
 TEST a_move_writes_the_vendor_sequence(void) {
-    setup(TRAVEL "ramp_steps=0\n", "3680 620\n");
+    setup(TRAVEL "headRampSteps=0\n", "3680 620\n");
     fake_place(3680, 620);
     ASSERT(open_idle());
     fake_forget();
@@ -620,7 +647,7 @@ TEST a_move_writes_the_vendor_sequence(void) {
 // Tilt fires with its own GO bit, and every GO write keeps the coil bits as
 // they were read, the one that switches the motor off included.
 TEST go_keeps_the_coil_bits(void) {
-    setup(TRAVEL "ramp_steps=0\n", "3680 620\n");
+    setup(TRAVEL "headRampSteps=0\n", "3680 620\n");
     fake_place(3680, 620);
     ASSERT(open_idle());
     fake_poke(MS6_REG_CTRL, MS6_ICR_NIGHT);
@@ -646,7 +673,7 @@ TEST go_keeps_the_coil_bits(void) {
 // Tilt up from rest starts slow and climbs. The model's motor stalls from rest
 // above 400 and on a jump of more than 150 steps per second; it never does.
 TEST tilt_up_ramps_from_a_slow_start(void) {
-    setup("pan_travel=7360\ntilt_travel=3000\n", "3680 0\n");
+    setup("headPanTravel=7360\nheadTiltTravel=3000\n", "3680 0\n");
     fake_place(3680, 0);
     fake_stall_above(MS6_TILT, 400);
     ASSERT(open_idle());
@@ -782,7 +809,7 @@ TEST no_position_without_a_reference(void) {
     wait_idle();
     ASSERT_EQ(-500, fake_head(MS6_PAN));
     ASSERT_FALSE(ACT.position(&p, &t, &pk, &tk));
-    setup(TRAVEL "restore=0\n", "3680 620\n");
+    setup(TRAVEL "headRestore=0\n", "3680 620\n");
     ASSERT(open_idle());
     ASSERT_FALSE(ACT.position(&p, &t, &pk, &tk));
     PASS();
@@ -810,7 +837,7 @@ TEST the_saved_position_survives_a_move_that_counts_nothing(void) {
 // calibrate=1 with nothing saved: each axis seeks its stop at 0 once, with one
 // bounded run past the travel, then goes to the middle.
 TEST calibrating_when_the_board_asks(void) {
-    setup(TRAVEL "calibrate=1\n", NULL);
+    setup(TRAVEL "headCalibrate=1\n", NULL);
     fake_place(5000, 900);
     fake_stops(7360, 1240);
     ASSERT(open_idle());
@@ -840,10 +867,10 @@ TEST calibrating_when_the_board_asks(void) {
 // A saved position spares the seek, and only the axis it does not vouch for
 // is calibrated.
 TEST calibrating_only_what_was_not_saved(void) {
-    setup(TRAVEL "calibrate=1\n", "3680 620\n");
+    setup(TRAVEL "headCalibrate=1\n", "3680 620\n");
     ASSERT(open_idle());
     ASSERT_EQ(0, fake_runs());
-    setup(TRAVEL "calibrate=1\n", "-1 300\n");
+    setup(TRAVEL "headCalibrate=1\n", "-1 300\n");
     fake_place(5000, 300);
     fake_stops(7360, 1240);
     ASSERT(open_idle());
@@ -913,7 +940,7 @@ TEST a_go_to_during_a_segment_lands_on_the_preset(void) {
 // Home is preset 1. Until it is stored, calibration and a go-to home take the
 // head to the middle of the travel; once stored, to where it was stored.
 TEST home_is_the_middle_until_preset_1_is_stored(void) {
-    setup(TRAVEL "calibrate=1\n", NULL);
+    setup(TRAVEL "headCalibrate=1\n", NULL);
     fake_place(5000, 900);
     fake_stops(7360, 1240);
     ASSERT(open_idle());
@@ -947,7 +974,7 @@ TEST home_is_the_middle_until_preset_1_is_stored(void) {
 // for calibrate_after_idle_ms, that axis is calibrated and put back where it
 // stood; the other axis is left alone.
 TEST calibrating_again_after_enough_travel(void) {
-    setup(TRAVEL "calibrate_after_steps=2000\ncalibrate_after_idle_ms=5000\n", "3680 620\n");
+    setup(TRAVEL "headRecalibrateSteps=2000\nheadRecalibrateIdleMs=5000\n", "3680 620\n");
     fake_place(3680, 620);
     fake_stops(7360, 1240);
     ASSERT(open_idle());
@@ -987,7 +1014,7 @@ TEST calibrating_again_after_enough_travel(void) {
 // one on every button release) lets the seek finish: the axis comes back
 // known and takes moves again.
 TEST a_stop_during_a_recalibration_lets_it_finish(void) {
-    setup(TRAVEL "calibrate_after_steps=2000\ncalibrate_after_idle_ms=5000\n", "3680 620\n");
+    setup(TRAVEL "headRecalibrateSteps=2000\nheadRecalibrateIdleMs=5000\n", "3680 620\n");
     fake_place(3680, 620);
     fake_stops(7360, 1240);
     ASSERT(open_idle());
@@ -1011,7 +1038,7 @@ TEST a_stop_during_a_recalibration_lets_it_finish(void) {
 // Night mode switches once; a switch that lands during the start-up
 // calibration or a recalibration is kept and pulsed once the seek is over.
 TEST day_and_night_during_a_calibration_are_kept(void) {
-    setup(TRAVEL "calibrate=1\n", NULL);
+    setup(TRAVEL "headCalibrate=1\n", NULL);
     fake_place(5000, 900);
     fake_stops(7360, 1240);
     held_in_hook = 0;
@@ -1029,7 +1056,7 @@ TEST day_and_night_during_a_calibration_are_kept(void) {
     ASSERT(fake_pulse_at(0).on_us >= fake_run_at(fake_runs() - 1).end_us);
     ASSERT_FALSE(fake_coil_while_running());
 
-    setup(TRAVEL "calibrate_after_steps=2000\ncalibrate_after_idle_ms=5000\n", "3680 620\n");
+    setup(TRAVEL "headRecalibrateSteps=2000\nheadRecalibrateIdleMs=5000\n", "3680 620\n");
     fake_place(3680, 620);
     fake_stops(7360, 1240);
     ASSERT(open_idle());
@@ -1340,7 +1367,7 @@ TEST a_go_to_switches_each_motor_off(void) {
 
 // A calibration leaves both motors off once the head is home.
 TEST a_calibration_switches_the_motors_off(void) {
-    setup(TRAVEL "calibrate=1\n", NULL);
+    setup(TRAVEL "headCalibrate=1\n", NULL);
     fake_place(5000, 900);
     fake_stops(7360, 1240);
     ASSERT(open_idle());
@@ -1648,7 +1675,7 @@ TEST other_verbs_wait_for_a_calibration(void) {
 // A start-up seek that a stop ended leaves both axes lost and refusing moves.
 // Asked for, a calibration finds them again without a restart.
 TEST a_lost_axis_comes_back(void) {
-    setup(TRAVEL "calibrate=1\n", NULL);
+    setup(TRAVEL "headCalibrate=1\n", NULL);
     fake_place(5000, 900);
     fake_stops(7360, 1240);
     fake_at_ms(3000, do_stop);
@@ -1670,7 +1697,7 @@ TEST a_lost_axis_comes_back(void) {
 // Asked for during the start-up seek: that seek is the one asked for, so it
 // is not started again, and a stop no longer ends it.
 TEST a_request_during_the_start_up_seek_holds_it(void) {
-    setup(TRAVEL "calibrate=1\n", NULL);
+    setup(TRAVEL "headCalibrate=1\n", NULL);
     fake_place(5000, 900);
     fake_stops(7360, 1240);
     held_in_hook = 0;
@@ -1853,7 +1880,7 @@ static void ask_and_count(void) {
 // home, and a stop no longer ends it; it stays one seek with one bound.
 TEST a_request_during_a_partial_start_up_seek_covers_every_axis(void) {
     for (int stored = 0; stored < 2; stored++) {
-        setup(TRAVEL "calibrate=1\n", "5000 -1\n");
+        setup(TRAVEL "headCalibrate=1\n", "5000 -1\n");
         if (stored) {
             write_file(MS6_PRESET_PATH, "1 4000 500\n");
         }
@@ -1887,7 +1914,7 @@ TEST a_request_during_a_partial_start_up_seek_covers_every_axis(void) {
 // stood. Asked for during it, it covers every axis and ends at home instead.
 TEST a_request_during_a_recalibration_covers_every_axis(void) {
     for (int stored = 0; stored < 2; stored++) {
-        setup(TRAVEL "calibrate_after_steps=2000\ncalibrate_after_idle_ms=5000\n",
+        setup(TRAVEL "headRecalibrateSteps=2000\nheadRecalibrateIdleMs=5000\n",
               "3680 620\n");
         if (stored) {
             write_file(MS6_PRESET_PATH, "1 4000 500\n");
@@ -1936,7 +1963,7 @@ static void ask_while_saving(void) {
 TEST a_request_while_the_position_is_written_starts_nothing(void) {
     for (int recal = 0; recal < 2; recal++) {
         if (recal) {
-            setup(TRAVEL "calibrate_after_steps=2000\ncalibrate_after_idle_ms=5000\n",
+            setup(TRAVEL "headRecalibrateSteps=2000\nheadRecalibrateIdleMs=5000\n",
                   "3680 620\n");
             fake_place(3680, 620);
             fake_stops(7360, 1240);

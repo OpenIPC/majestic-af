@@ -1,6 +1,6 @@
-// Test runner for the gpiostep suite (tests/gpiostep_test.c). It links only the
-// backend's pure logic (src/gpiostep_calc.c) -- no /dev/motorDev, no thread, no
-// HAL seams -- so it runs natively with nothing stubbed.
+// Test runner for the gpiostep suite (tests/gpiostep_test.c). It links the
+// backend's logic (src/gpiostep_calc.c) -- no /dev/motorDev, no thread -- with
+// the core's config stubbed (tests/config_stub.c).
 
 #include <greatest.h>
 

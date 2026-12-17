@@ -1,13 +1,15 @@
-// The ms32006 backend's pure logic: the board config parser, the register
-// bytes, the ramp and the position arithmetic. No device, no thread, no HAL
-// seam, so tests/ms32006_test.c links it with nothing stubbed.
+// The ms32006 backend's logic: the board's settings, the register bytes, the
+// ramp and the position arithmetic. No device and no thread; the settings come
+// through settings.c, so tests/ms32006_test.c stubs the core's config.
 
 #include "act_ms32006.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "majestic/log.h"
+#include "settings.h"
 
 void ms6_config_defaults(Ms6Config *c) {
     memset(c, 0, sizeof *c);
@@ -32,121 +34,52 @@ void ms6_config_defaults(Ms6Config *c) {
     snprintf(c->preset_file, sizeof c->preset_file, "%s", MS6_PRESET_PATH);
 }
 
-static bool parse_int(const char *s, long lo, long hi, long *out) {
-    char *end;
-    // Decimal, or hexadecimal with 0x, the way an I2C address is usually written.
-    bool hex = s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
-    long v = strtol(s, &end, hex ? 16 : 10);
-    while (*end && isspace((unsigned char)*end)) {
-        end++;
+// A path is absolute, or it is the default; the log says which.
+static void read_path(const Setting *set, char *out, size_t cap) {
+    const char *v = setting_string(set);
+    size_t n = strlen(v);
+    if (n < 2 || n >= cap || v[0] != '/') {
+        log_w("ms32006: ptz.%s='%s' is not an absolute path; using %s", set->key, v,
+              set->def_str);
+        v = set->def_str;
     }
-    if (end == s || *end || v < lo || v > hi) {
-        return false;
-    }
-    *out = v;
-    return true;
+    snprintf(out, cap, "%s", v);
 }
 
-// A path value: absolute, and short enough to keep whole.
-static bool parse_path(const char *s, char *out, size_t cap) {
-    size_t n = strlen(s);
-    while (n && isspace((unsigned char)s[n - 1])) {
-        n--;
+// A rate of 0 is the head's own (the default already in place); any other
+// outside MS6_SPEED_MIN..MAX is said and is the head's own too.
+static void read_speed(const Setting *set, int *out) {
+    int v = setting_int(set);
+    if (v >= MS6_SPEED_MIN && v <= MS6_SPEED_MAX) {
+        *out = v;
+    } else if (v != 0) {
+        log_w("ms32006: ptz.%s=%d is outside %d..%d; using %d", set->key, v, MS6_SPEED_MIN,
+              MS6_SPEED_MAX, *out);
     }
-    if (n < 2 || n >= cap || s[0] != '/') {
-        return false;
-    }
-    memcpy(out, s, n);
-    out[n] = 0;
-    return true;
 }
 
-bool ms6_config_line(Ms6Config *c, const char *line) {
-    while (*line && isspace((unsigned char)*line)) {
-        line++;
-    }
-    if (!*line || *line == '#') {
-        return true;
-    }
-    const char *eq = strchr(line, '=');
-    if (!eq) {
-        return false;
-    }
-    size_t klen = (size_t)(eq - line);
-    while (klen && isspace((unsigned char)line[klen - 1])) {
-        klen--;
-    }
-    const char *val = eq + 1;
-    while (*val && isspace((unsigned char)*val)) {
-        val++;
-    }
-
-    if (klen == 6 && !strncmp(line, "device", klen)) {
-        return parse_path(val, c->device, sizeof c->device);
-    }
-    if (klen == 8 && !strncmp(line, "pos_file", klen)) {
-        return parse_path(val, c->pos_file, sizeof c->pos_file);
-    }
-    if (klen == 11 && !strncmp(line, "preset_file", klen)) {
-        return parse_path(val, c->preset_file, sizeof c->preset_file);
-    }
-
-    // Travel up to 100000 steps: the head this was written against turns
-    // 7360 and 1240 in the vendor's count, and an older measurement of the
-    // same head said 18000 and 3000. Addresses are the 7-bit ones a device may
-    // have. A ramp longer than a count can hold is a typo.
-    static const struct {
-        const char *key;
-        long lo, hi;
-    } keys[] = {
-        {"address", 0x08, 0x77},
-        {"pan_travel", 0, 100000},
-        {"tilt_travel", 0, 100000},
-        {"pan_left", 0, 1},
-        {"tilt_up", 0, 1},
-        {"pan_speed", MS6_SPEED_MIN, MS6_SPEED_MAX},
-        {"tilt_speed", MS6_SPEED_MIN, MS6_SPEED_MAX},
-        {"pan_start_speed", MS6_SPEED_MIN, MS6_SPEED_MAX},
-        {"tilt_start_speed", MS6_SPEED_MIN, MS6_SPEED_MAX},
-        {"ramp_steps", 0, MS6_RAMP_MAX},
-        {"pan_calibrate_speed", MS6_SPEED_MIN, MS6_SPEED_MAX},
-        {"tilt_calibrate_speed", MS6_SPEED_MIN, MS6_SPEED_MAX},
-        {"calibrate", 0, 1},
-        {"restore", 0, 1},
-        {"calibrate_after_steps", 0, 10000000},
-        {"calibrate_after_idle_ms", 1000, 3600000},
-        {"calibrate_over", 0, 100000},
-    };
-    for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
-        if (strlen(keys[i].key) != klen || strncmp(keys[i].key, line, klen)) {
-            continue;
-        }
-        long v;
-        if (!parse_int(val, keys[i].lo, keys[i].hi, &v)) {
-            return false;
-        }
-        switch (i) {
-        case 0: c->address = (int)v; break;
-        case 1: c->travel[MS6_PAN] = (int)v; break;
-        case 2: c->travel[MS6_TILT] = (int)v; break;
-        case 3: c->left_bit = (int)v; break;
-        case 4: c->up_bit = (int)v; break;
-        case 5: c->speed[MS6_PAN] = (int)v; break;
-        case 6: c->speed[MS6_TILT] = (int)v; break;
-        case 7: c->start_speed[MS6_PAN] = (int)v; break;
-        case 8: c->start_speed[MS6_TILT] = (int)v; break;
-        case 9: c->ramp_steps = (int)v; break;
-        case 10: c->calibrate_speed[MS6_PAN] = (int)v; break;
-        case 11: c->calibrate_speed[MS6_TILT] = (int)v; break;
-        case 12: c->calibrate = v != 0; break;
-        case 13: c->restore = v != 0; break;
-        case 14: c->calibrate_after_steps = (int)v; break;
-        case 15: c->calibrate_after_idle_ms = (int)v; break;
-        case 16: c->calibrate_over = (int)v; break;
-        }
-        return true;
-    }
-    return false;
+void ms6_config_read(Ms6Config *c) {
+    ms6_config_defaults(c);
+    read_path(&SET_HEAD_DEVICE, c->device, sizeof c->device);
+    c->address = setting_int(&SET_HEAD_ADDRESS);
+    c->travel[MS6_PAN] = setting_int(&SET_HEAD_PAN_TRAVEL);
+    c->travel[MS6_TILT] = setting_int(&SET_HEAD_TILT_TRAVEL);
+    c->left_bit = setting_bool(&SET_HEAD_PAN_LEFT) ? 1 : 0;
+    c->up_bit = setting_bool(&SET_HEAD_TILT_UP) ? 1 : 0;
+    read_speed(&SET_HEAD_PAN_SPEED, &c->speed[MS6_PAN]);
+    read_speed(&SET_HEAD_TILT_SPEED, &c->speed[MS6_TILT]);
+    read_speed(&SET_HEAD_PAN_START_SPEED, &c->start_speed[MS6_PAN]);
+    read_speed(&SET_HEAD_TILT_START_SPEED, &c->start_speed[MS6_TILT]);
+    c->ramp_steps = setting_int(&SET_HEAD_RAMP_STEPS);
+    read_speed(&SET_HEAD_PAN_CALIBRATE_SPEED, &c->calibrate_speed[MS6_PAN]);
+    read_speed(&SET_HEAD_TILT_CALIBRATE_SPEED, &c->calibrate_speed[MS6_TILT]);
+    c->calibrate = setting_bool(&SET_HEAD_CALIBRATE);
+    c->restore = setting_bool(&SET_HEAD_RESTORE);
+    c->calibrate_after_steps = setting_int(&SET_HEAD_RECALIBRATE_STEPS);
+    c->calibrate_after_idle_ms = setting_int(&SET_HEAD_RECALIBRATE_IDLE_MS);
+    c->calibrate_over = setting_int(&SET_HEAD_CALIBRATE_OVER);
+    read_path(&SET_HEAD_POSITION_FILE, c->pos_file, sizeof c->pos_file);
+    read_path(&SET_HEAD_PRESET_FILE, c->preset_file, sizeof c->preset_file);
 }
 
 int ms6_period(int hz) {
