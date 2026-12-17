@@ -14,7 +14,7 @@
 // gs_has() is the whole capability list, and why /autofocus answers "unavailable"
 // on such a camera (engine.c asks motion_can_focus()).
 //
-// What the head looks like is the board's to say, in GS_CONF_PATH: the travel of
+// What the head looks like is the board's to say, in majestic.yaml: the travel of
 // each axis, which raw direction is left and which is up, and the step rate. With
 // a travel known, the position is dead-reckoned from a homing seek into both
 // gearbox stops, done once per boot, and every move is clamped short of the stops.
@@ -85,22 +85,11 @@ static bool s_pos_saved = false;    // GS_POS_PATH describes s_pos now
 static bool s_limit_said[GS_AXES][2];
 
 static void load_config(void) {
-    gs_config_defaults(&s_cfg);
-    FILE *f = fopen(GS_CONF_PATH, "r");
-    if (!f) {
-        log_w("gpiostep: no %s, so no travel limits and no homing", GS_CONF_PATH);
-        return;
+    gs_config_read(&s_cfg);
+    if (!s_cfg.travel[GS_PAN] && !s_cfg.travel[GS_TILT]) {
+        log_w("gpiostep: no ptz.headPanTravel or ptz.headTiltTravel, so no travel limits "
+              "and no homing");
     }
-    char line[128];
-    int n = 0;
-    while (fgets(line, sizeof line, f)) {
-        n++;
-        line[strcspn(line, "\r\n")] = 0;
-        if (!gs_config_line(&s_cfg, line)) {
-            log_w("gpiostep: %s:%d: ignoring '%s'", GS_CONF_PATH, n, line);
-        }
-    }
-    fclose(f);
 }
 
 static bool limited(int axis) { return s_cfg.travel[axis] > 0; }

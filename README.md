@@ -75,9 +75,10 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
 - `gpiostep` — pan/tilt heads whose two steppers hang straight off SoC GPIOs with
   no motor MCU (Goke GK7205V510 PTZ cameras), through OpenIPC/firmware's
   `gpiostep.ko`. Pan and tilt only; the head's travel and directions come from
-  `/etc/gpiostep.conf`, and it homes into both stops once per boot -- slowly
-  (`pan_home_delay_us` / `tilt_home_delay_us`, 2000/3000 us by default), however
-  fast `pan_delay_us` / `tilt_delay_us` let the head run. A move's speed (the
+  the `ptz.head*` keys (the table below), and with `headCalibrate` it homes into
+  both stops once per boot -- slowly (`headPanCalibrateSpeed` /
+  `headTiltCalibrateSpeed`, 62/41 steps/s by default), however fast
+  `headPanSpeed` / `headTiltSpeed` let the head run. A move's speed (the
   core's `ptz` command `<verb>:<ms>:<speed>`, 1-100 % of that top rate) scales the
   step rate; the capability line says `speeds=1-100` where it does.
 - `kmotor` — the Xiongmai V200 series' pan/tilt heads (XM530V200, XM533,
@@ -90,33 +91,29 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
 - `ms32006` drives a pan/tilt head and an IR-cut filter from one MS32006 stepper
   driver (a TMI8150-family part) on I2C, with the register map the Reolink E340's
   vendor firmware uses. Pan, tilt, day and night; one axis moves at a time, so there
-  are no diagonals. `/etc/ms32006.conf` describes the chip and the head (`device`,
-  `address`, `pan_travel`, `tilt_travel`, `pan_left`, `tilt_up`, `pan_speed` /
-  `tilt_speed`, `pan_start_speed` / `tilt_start_speed` and `ramp_steps`,
-  `pan_calibrate_speed` / `tilt_calibrate_speed`, `calibrate_over`, `calibrate`,
-  `calibrate_after_steps`, `calibrate_after_idle_ms`, `restore`, `pos_file`,
-  `preset_file`); without it
-  the chip is looked for on `/dev/i2c-2` at 0x10 and no travel is known. A move
+  are no diagonals. The `ptz.head*` keys (the table below) describe the chip and the
+  head; with none set the chip is looked for on `/dev/i2c-2` at 0x10 and no travel
+  is known. A move
   starts slow and climbs, since a tilt motor lifting the head stalls when started at
   speed, and runs as short counted segments, so a stop lands within about 250 ms.
   When a move ends, its motor is switched off, as the vendor firmware does, so a head
   at rest draws no current through its motors.
   With a travel known, the position comes from the file the last run wrote when the
-  head came to rest (`/tmp/ms32006.pos`, or a persistent `pos_file`), and moves stop
+  head came to rest (`/tmp/ms32006.pos`, or a persistent `headPositionFile`), and moves stop
   short of the ends; until then the axis moves unclamped and `ptzpos` leaves it out.
-  At open the head is driven into its stops only on a board that sets `calibrate=1`,
+  At open the head is driven into its stops only on a board that sets `headCalibrate`,
   and only on an axis the saved file does not cover, because repeated stop hits have
   latched this chip. The count drifts with missed steps, so a board can ask for an
-  axis to be calibrated again once it has turned `calibrate_after_steps` (off by
-  default) and the head has stood still for `calibrate_after_idle_ms` (30 s); the head
+  axis to be calibrated again once it has turned `headRecalibrateSteps` (off by
+  default) and the head has stood still for `headRecalibrateIdleMs` (30 s); the head
   then goes back to where it stood. A restart of majestic with no saved position
   calibrates it too. Where a travel is known the head has presets: a preset stores the
-  counted position, in `/etc/ms32006.presets` (or `preset_file`), and a go-to drives
+  counted position, in `/etc/ms32006.presets` (or `headPresetFile`), and a go-to drives
   pan and then tilt back to it. Preset 1 is home: calibration ends there, and until an
   operator stores it, home is the middle of the travel. An operator can ask for a
   calibration at any time (`ptz` command `calibrate`, at `/ptz?move=calibrate`), offered as
-  ` calibrate=1` on the capability line wherever an axis has a travel; the board's
-  `calibrate` key only decides whether the head is calibrated unprompted at open. It
+  ` calibrate=1` on the capability line wherever an axis has a travel;
+  `ptz.headCalibrate` only decides whether the head is calibrated unprompted at open. It
   covers every axis with a travel, an axis left without a position by a seek that did
   not finish included, and ends at home. Asked for while the head calibrates by itself,
   that seek is widened to every axis and ends at home. While any calibration runs the line carries
@@ -131,6 +128,26 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   it the chip answers on the bus and runs nothing, and the backend logs `no 15 MHz
   reference clock`, reports no motion, and refuses moves until a new start-up finds
   the chip running.
+
+The board's head (`gpiostep`, `ms32006`) is described under `ptz` in
+majestic.yaml, the only configuration file; the settings page offers the same keys.
+A rate of 0 is the head's own.
+
+| Key | Default | Heads | |
+|---|---|---|---|
+| `headPanTravel`, `headTiltTravel` | 0 | both | steps from stop to stop; 0: not known, so no limits, no position, no calibration |
+| `headPanLeft`, `headTiltUp` | true | both | the motor's forward direction turns the head left / up |
+| `headPanSpeed`, `headTiltSpeed` | 0 | both | top rate, steps/s (gpiostep 62/41, ms32006 600) |
+| `headCalibrate` | false | both | seek the stops unprompted: once per boot (gpiostep), at open with no saved position (ms32006) |
+| `headPanCalibrateSpeed`, `headTiltCalibrateSpeed` | 0 | both | the seek's rate, steps/s, never faster than the top rate |
+| `headPanFrame`, `headTiltFrame` | 0 | gpiostep | steps that turn the picture by its whole width / height |
+| `headDevice`, `headAddress` | `/dev/i2c-2`, 0x10 | ms32006 | the chip's I2C bus and 7-bit address |
+| `headPanStartSpeed`, `headTiltStartSpeed` | 0 | ms32006 | the rate a move starts at, steps/s (350) |
+| `headRampSteps` | 600 | ms32006 | steps from the start rate to the top rate; 0 starts at speed |
+| `headCalibrateOver` | -1 | ms32006 | steps the seek runs past the travel; -1: the head's own |
+| `headRestore` | true | ms32006 | take the position the last run saved |
+| `headRecalibrateSteps`, `headRecalibrateIdleMs` | 0, 30000 | ms32006 | calibrate an axis again after this many steps, once the head has stood still this long |
+| `headPositionFile`, `headPresetFile` | `/tmp/ms32006.pos`, `/etc/ms32006.presets` | ms32006 | where the position and the presets are kept |
 
 A camera with two motors on two wires -- a speed dome whose zoom/focus lens and
 pan/tilt base are separate (the HI3516D_N81820 dome: an MS41908M lens on SPI, a

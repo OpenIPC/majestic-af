@@ -14,21 +14,21 @@
 
 #include "proto.h"
 
-// The board description, read from MS6_CONF_PATH. Everything in it is a
-// property of the camera: where the chip is, how far each axis turns, which
-// direction bit turns the head left and which up, and how fast the motors may
-// be started and run. A board that ships no file gets the defaults, which
-// drive the motors at the vendor rate and know no limits.
-#ifndef MS6_CONF_PATH
-#define MS6_CONF_PATH "/etc/ms32006.conf"
-#endif
+// The board description, from the ptz.head* keys of majestic.yaml
+// (ms6_config_read). Everything in it is a property of the camera: where the
+// chip is, how far each axis turns, which direction bit turns the head left
+// and which up, and how fast the motors may be started and run. A board that
+// sets none gets the defaults, which drive the motors at the vendor rate and
+// know no limits.
+//
 // Where the counted position survives a majestic restart, unless the board
-// names another file (pos_file). tmpfs, so by default it dies with the boot.
+// names another file (ptz.headPositionFile). tmpfs, so by default it dies with
+// the boot.
 #ifndef MS6_POS_PATH
 #define MS6_POS_PATH "/tmp/ms32006.pos"
 #endif
 // Where the stored positions (presets) are kept, unless the board names
-// another file (preset_file). Persistent, since an operator sets them once.
+// another file (ptz.headPresetFile). Persistent, since an operator sets them once.
 #ifndef MS6_PRESET_PATH
 #define MS6_PRESET_PATH "/etc/ms32006.presets"
 #endif
@@ -76,9 +76,9 @@ enum { MS6_PAN = 0, MS6_TILT = 1, MS6_AXES = 2 };
 #define MS6_CLOCK_HZ 15000000L
 #define MS6_PERIOD_MAX 0x3FFF
 #define MS6_COUNT_MAX 0x0FFF
-// The longest ramp a board file may ask for, in steps.
+// The longest ramp a board may ask for, in steps.
 #define MS6_RAMP_MAX 0x3FFF
-// The rates a board file may ask for. The one head this was written against
+// The rates a board may ask for. The one head this was written against
 // lost steps when started above about 1200 and has not been run below 100.
 #define MS6_SPEED_MIN 100
 #define MS6_SPEED_MAX 1200
@@ -127,10 +127,9 @@ typedef struct Ms6Config {
 
 void ms6_config_defaults(Ms6Config *c);
 
-// Apply one `key=value` line. Blank lines and `#` comments are accepted and
-// change nothing. Returns false for a line that is neither, or for a value out
-// of range, leaving the config as it was.
-bool ms6_config_line(Ms6Config *c, const char *line);
+// The defaults, then what majestic.yaml says (the head keys in settings.c). A
+// value out of range is the default, and the log says so.
+void ms6_config_read(Ms6Config *c);
 
 // The 14-bit step period for a rate in steps per second, as the vendor
 // firmware computes it: (15000000 / hz) >> 7, kept inside 1..MS6_PERIOD_MAX.

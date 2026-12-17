@@ -1,63 +1,91 @@
-// The gpiostep backend's pure logic, pinned: the board config it reads from
-// /etc/gpiostep.conf, the verb->axis mapping with the board's direction signs, and
+// The gpiostep backend's logic, pinned: the board's head as majestic.yaml
+// describes it, the verb->axis mapping with the board's direction signs, and
 // the clamp that keeps the head off its gearbox stops.
 
 #include <greatest.h>
 
-#include "act_gpiostep.h"
+#include <stdarg.h>
 
-// No file: the motors run, but nothing is known about the head.
+#include "act_gpiostep.h"
+#include "config_stub.h"
+#include "majestic/log.h"
+
+// The log lines the backend writes, counted.
+static int logs;
+void log_log(enum LogType level, const char *file, int line, const char *func,
+             const char *fmt, ...) {
+    (void)level;
+    (void)file;
+    (void)line;
+    (void)func;
+    (void)fmt;
+    logs++;
+}
+
+// Nothing set: the motors run, but nothing is known about the head.
 TEST defaults_know_no_limits(void) {
     GsConfig c;
-    gs_config_defaults(&c);
+    cfg_clear();
+    gs_config_read(&c);
     ASSERT_EQ(0, c.travel[GS_PAN]);
     ASSERT_EQ(0, c.travel[GS_TILT]);
     ASSERT_EQ(1, c.left_sign);
     ASSERT_EQ(1, c.up_sign);
+    ASSERT_EQ(2000, c.delay_us[GS_PAN]);
+    ASSERT_EQ(3000, c.delay_us[GS_TILT]);
+    ASSERT_EQ(2000, c.home_delay_us[GS_PAN]);
+    ASSERT_EQ(3000, c.home_delay_us[GS_TILT]);
     ASSERT_FALSE(c.home);
     PASS();
 }
 
-// A board file, line by line (with a negative pan sign, so that parses too).
+// A board's head in majestic.yaml (with the pan motor wired backwards).
 TEST config_reads_a_board(void) {
     GsConfig c;
-    gs_config_defaults(&c);
-    ASSERT(gs_config_line(&c, "# Zenointel SD-2N-4G"));
-    ASSERT(gs_config_line(&c, ""));
-    ASSERT(gs_config_line(&c, "pan_travel=580"));
-    ASSERT(gs_config_line(&c, " tilt_travel = 170 "));
-    ASSERT(gs_config_line(&c, "pan_left=-1"));
-    ASSERT(gs_config_line(&c, "tilt_up=1"));
-    ASSERT(gs_config_line(&c, "pan_delay_us=2000"));
-    ASSERT(gs_config_line(&c, "tilt_delay_us=3000"));
-    ASSERT(gs_config_line(&c, "home=1"));
+    cfg_lines("headPanTravel=580\nheadTiltTravel=170\nheadPanLeft=false\nheadTiltUp=true\n"
+              "headPanSpeed=150\nheadTiltSpeed=50\nheadCalibrate=true\n");
+    gs_config_read(&c);
     ASSERT_EQ(580, c.travel[GS_PAN]);
     ASSERT_EQ(170, c.travel[GS_TILT]);
     ASSERT_EQ(-1, c.left_sign);
     ASSERT_EQ(1, c.up_sign);
-    ASSERT_EQ(2000, c.delay_us[GS_PAN]);
-    ASSERT_EQ(3000, c.delay_us[GS_TILT]);
+    ASSERT_EQ(833, c.delay_us[GS_PAN]);    // 150 steps/s, 8 microsteps a step
+    ASSERT_EQ(2500, c.delay_us[GS_TILT]);
     ASSERT(c.home);
     PASS();
 }
 
-// A bad line is refused and leaves the config as it was.
+// A rate is in steps per second, of 8 microsteps; the module takes a delay per
+// microstep from 200 us to 100 ms, and a rate outside that is the head's own.
+TEST a_rate_becomes_the_modules_delay(void) {
+    ASSERT_EQ(2000, gs_delay_of_speed(0, 2000));
+    ASSERT_EQ(2016, gs_delay_of_speed(62, 0));   // 62 steps/s, rounded
+    ASSERT_EQ(200, gs_delay_of_speed(GS_SPEED_MAX, 0));
+    ASSERT_EQ(62500, gs_delay_of_speed(GS_SPEED_MIN, 0));
+    ASSERT_EQ(3000, gs_delay_of_speed(GS_SPEED_MAX + 1, 3000));   // faster than a coil follows
+    ASSERT_EQ(3000, gs_delay_of_speed(1, 3000));                  // 125 ms: slower than one ioctl
+    ASSERT_EQ(3000, gs_delay_of_speed(-5, 3000));
+    PASS();
+}
+
 // Homing has a rate of its own, and is never faster than the running rate:
 // a head configured to run fast still seeks its stops slowly.
 TEST homing_runs_slow_whatever_the_running_rate(void) {
     GsConfig c;
-    gs_config_defaults(&c);
+    cfg_clear();
+    gs_config_read(&c);
     ASSERT_EQ(2000, gs_home_delay(&c, GS_PAN));    // defaults: as every head has homed
     ASSERT_EQ(3000, gs_home_delay(&c, GS_TILT));
-    ASSERT(gs_config_line(&c, "pan_delay_us=833"));
-    ASSERT(gs_config_line(&c, "tilt_delay_us=833"));
+    cfg_lines("headPanSpeed=150\nheadTiltSpeed=150\n");
+    gs_config_read(&c);
     ASSERT_EQ(2000, gs_home_delay(&c, GS_PAN));    // running faster homes no faster
     ASSERT_EQ(3000, gs_home_delay(&c, GS_TILT));
-    ASSERT(gs_config_line(&c, "pan_home_delay_us=4000"));
-    ASSERT_EQ(4000, gs_home_delay(&c, GS_PAN));    // a board may home slower still
-    ASSERT(gs_config_line(&c, "tilt_delay_us=5000"));
+    cfg_lines("headPanSpeed=150\nheadPanCalibrateSpeed=31\nheadTiltSpeed=25\n");
+    gs_config_read(&c);
+    ASSERT_EQ(4032, gs_home_delay(&c, GS_PAN));    // a board may home slower still
     ASSERT_EQ(5000, gs_home_delay(&c, GS_TILT));   // and never faster than it runs
-    ASSERT_FALSE(gs_config_line(&c, "tilt_home_delay_us=10"));
+    cfg_lines("headTiltSpeed=25\nheadTiltCalibrateSpeed=1000\n");   // faster than a coil
+    gs_config_read(&c);
     ASSERT_EQ(5000, gs_home_delay(&c, GS_TILT));
     PASS();
 }
@@ -81,8 +109,8 @@ TEST homing_chunks_stay_short_at_any_rate(void) {
 // scales with it; none asked for, or the top, is the configured rate.
 TEST speed_scales_the_step_rate(void) {
     GsConfig c;
-    gs_config_defaults(&c);
-    ASSERT(gs_config_line(&c, "pan_delay_us=833"));
+    cfg_lines("headPanSpeed=150\n");
+    gs_config_read(&c);
     ASSERT_EQ(833, gs_speed_delay(&c, GS_PAN, 0));
     ASSERT_EQ(833, gs_speed_delay(&c, GS_PAN, 63));
     ASSERT_EQ(833 * 63 / 32, gs_speed_delay(&c, GS_PAN, 32));
@@ -90,8 +118,9 @@ TEST speed_scales_the_step_rate(void) {
     ASSERT_EQ(3000 * 63 / 16, gs_speed_delay(&c, GS_TILT, 16));
     ASSERT_EQ(GS_RUN_CHUNK_US / 8, gs_speed_delay(&c, GS_TILT, 2));   // floored: one step <= 100 ms
     ASSERT_EQ(GS_RUN_CHUNK_US / 8, gs_speed_delay(&c, GS_PAN, 1));   // one step fits a running ioctl
-    ASSERT(gs_config_line(&c, "tilt_delay_us=20000"));
-    ASSERT_EQ(20000, gs_speed_delay(&c, GS_TILT, 1));   // a board configured slower keeps its own rate
+    cfg_lines("headTiltSpeed=6\n");
+    gs_config_read(&c);
+    ASSERT_EQ(20833, gs_speed_delay(&c, GS_TILT, 1));   // a board configured slower keeps its own rate
     PASS();
 }
 
@@ -115,19 +144,17 @@ TEST running_chunks_stay_short_at_any_speed(void) {
     PASS();
 }
 
+// A value outside a key's range is the default, and a rate the module cannot
+// step at is the head's own; the log says which.
 TEST config_refuses_nonsense(void) {
     GsConfig c;
-    gs_config_defaults(&c);
-    ASSERT_FALSE(gs_config_line(&c, "pan_travel"));          // no '='
-    ASSERT_FALSE(gs_config_line(&c, "pan_travel=fast"));     // not a number
-    ASSERT_FALSE(gs_config_line(&c, "pan_travel=-5"));       // out of range
-    ASSERT_FALSE(gs_config_line(&c, "pan_left=0"));          // a sign is never 0
-    ASSERT_FALSE(gs_config_line(&c, "tilt_delay_us=10"));    // faster than a coil follows
-    ASSERT_FALSE(gs_config_line(&c, "zoom_travel=100"));     // unknown key
-    ASSERT_FALSE(gs_config_line(&c, "pan_travelx=100"));     // not a prefix match
+    cfg_lines("headPanTravel=-5\nheadTiltSpeed=1000\nheadPanFrame=2001\n");
+    logs = 0;
+    gs_config_read(&c);
     ASSERT_EQ(0, c.travel[GS_PAN]);
-    ASSERT_EQ(1, c.left_sign);
     ASSERT_EQ(3000, c.delay_us[GS_TILT]);
+    ASSERT_EQ(0, c.frame_steps[GS_PAN]);
+    ASSERT_EQ(3, logs);
     PASS();
 }
 
@@ -233,18 +260,19 @@ TEST counts_on_two_axes_run_together(void) {
 // The steps a whole frame takes are the board's, and only the board's.
 TEST frame_steps_come_from_the_board(void) {
     GsConfig c;
-    gs_config_defaults(&c);
+    cfg_clear();
+    gs_config_read(&c);
     ASSERT_EQ(0, c.frame_steps[GS_PAN]);
     ASSERT_EQ(0, c.frame_steps[GS_TILT]);
-    ASSERT(gs_config_line(&c, "pan_frame_steps=134"));
-    ASSERT(gs_config_line(&c, "tilt_frame_steps = 62"));
+    cfg_lines("headPanFrame=134\nheadTiltFrame=62\n");
+    gs_config_read(&c);
     ASSERT_EQ(134, c.frame_steps[GS_PAN]);
     ASSERT_EQ(62, c.frame_steps[GS_TILT]);
-    ASSERT_FALSE(gs_config_line(&c, "pan_frame_steps=-3"));
-    ASSERT_FALSE(gs_config_line(&c, "tilt_frame_steps=lots"));
-    ASSERT_FALSE(gs_config_line(&c, "pan_frame_steps=2001"));   // half of it must fit one counted move
-    ASSERT(gs_config_line(&c, "pan_frame_steps=2000"));
-    ASSERT_EQ(62, c.frame_steps[GS_TILT]);
+    cfg_lines("headPanFrame=2001\n");   // half of it must fit one counted move
+    gs_config_read(&c);
+    ASSERT_EQ(0, c.frame_steps[GS_PAN]);
+    cfg_lines("headPanFrame=2000\n");
+    gs_config_read(&c);
     ASSERT_EQ(2000, c.frame_steps[GS_PAN]);
     PASS();
 }
@@ -346,6 +374,7 @@ TEST a_position_runs_right_and_up_across_the_travel(void) {
 SUITE(gpiostep_suite) {
     RUN_TEST(defaults_know_no_limits);
     RUN_TEST(config_reads_a_board);
+    RUN_TEST(a_rate_becomes_the_modules_delay);
     RUN_TEST(homing_runs_slow_whatever_the_running_rate);
     RUN_TEST(homing_chunks_stay_short_at_any_rate);
     RUN_TEST(speed_scales_the_step_rate);

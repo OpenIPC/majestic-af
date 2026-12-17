@@ -130,8 +130,11 @@ if(NOT CMAKE_CROSSCOMPILING)
     # The gpiostep backend's pure logic: the board config it reads, verb->axis with
     # the board's direction signs, and the clamp that keeps the head off its stops.
     add_executable(gpiostep_test
-        tests/gpiostep_main.c tests/gpiostep_test.c src/gpiostep_calc.c src/proto.c)
+        tests/gpiostep_main.c tests/gpiostep_test.c tests/config_stub.c src/gpiostep_calc.c
+        src/settings.c src/proto.c)
     target_include_directories(gpiostep_test PRIVATE include tests)
+    target_compile_definitions(gpiostep_test PRIVATE FILE_BASENAME="gpiostep")
+    target_link_libraries(gpiostep_test PRIVATE pthread)
     add_test(NAME gpiostep COMMAND gpiostep_test)
 
     # The kmotor backend's pure logic: verb -> the driver's command, the speed
@@ -152,8 +155,8 @@ if(NOT CMAKE_CROSSCOMPILING)
     # stepping thread against a register-level model of the chip on a clock of
     # its own (tests/ms32006_fake.c), so a move of seconds runs in microseconds.
     add_executable(ms32006_test
-        tests/ms32006_main.c tests/ms32006_test.c tests/ms32006_fake.c
-        src/act_ms32006.c src/ms32006_calc.c src/proto.c)
+        tests/ms32006_main.c tests/ms32006_test.c tests/ms32006_fake.c tests/config_stub.c
+        src/act_ms32006.c src/ms32006_calc.c src/settings.c src/proto.c)
     target_include_directories(ms32006_test PRIVATE include tests)
     # The position and preset files go on tmpfs where there is one. The
     # stepping thread fsyncs them, and on a CI runner's disk an fsync outlasts
@@ -168,7 +171,6 @@ if(NOT CMAKE_CROSSCOMPILING)
         file(MAKE_DIRECTORY "${MS6_STATE_DIR}")
     endif()
     target_compile_definitions(ms32006_test PRIVATE FILE_BASENAME="ms32006" MS6_TEST_HOOKS=1
-        MS6_CONF_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-ms32006.conf"
         MS6_POS_PATH="${MS6_STATE_DIR}/test-ms32006.pos"
         MS6_PRESET_PATH="${MS6_STATE_DIR}/test-ms32006.presets")
     target_link_libraries(ms32006_test PRIVATE pthread)

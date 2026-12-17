@@ -38,6 +38,16 @@ extern const Setting SET_LENS_ZOOM_STEPS, SET_LENS_FOCUS_STEPS, SET_LENS_ZOOM_MA
 extern const Setting SET_LENS_ZOOM_REVERSED, SET_LENS_SWAP, SET_LENS_HOME;
 extern const Setting SET_AF_ALGORITHM, SET_AF_FAST, SET_AF_SNAPSHOTS, SET_AF_TRIGGER;
 extern const Setting SET_FRAME_WIDTH, SET_FRAME_HEIGHT;
+// a pan/tilt head of stepper motors (gpiostep, ms32006)
+extern const Setting SET_HEAD_PAN_TRAVEL, SET_HEAD_TILT_TRAVEL, SET_HEAD_PAN_LEFT, SET_HEAD_TILT_UP;
+extern const Setting SET_HEAD_PAN_SPEED, SET_HEAD_TILT_SPEED, SET_HEAD_CALIBRATE;
+extern const Setting SET_HEAD_PAN_CALIBRATE_SPEED, SET_HEAD_TILT_CALIBRATE_SPEED;
+extern const Setting SET_HEAD_PAN_FRAME, SET_HEAD_TILT_FRAME;
+// the ms32006 head alone
+extern const Setting SET_HEAD_DEVICE, SET_HEAD_ADDRESS;
+extern const Setting SET_HEAD_PAN_START_SPEED, SET_HEAD_TILT_START_SPEED, SET_HEAD_RAMP_STEPS;
+extern const Setting SET_HEAD_RESTORE, SET_HEAD_RECALIBRATE_STEPS, SET_HEAD_RECALIBRATE_IDLE_MS;
+extern const Setting SET_HEAD_CALIBRATE_OVER, SET_HEAD_POSITION_FILE, SET_HEAD_PRESET_FILE;
 
 // The value majestic.yaml holds. An integer outside the setting's range, and an
 // empty or missing string, read as the default: a core that never declared the

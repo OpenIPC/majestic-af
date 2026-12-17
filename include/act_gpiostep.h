@@ -1,5 +1,5 @@
-// gpiostep backend — the pure, hardware-free helpers, exposed so the unit test
-// (tests/gpiostep_test.c) can pin the board config parsing, the verb mapping and
+// gpiostep backend — the hardware-free helpers, exposed so the unit test
+// (tests/gpiostep_test.c) can pin the board's settings, the verb mapping and
 // the soft-limit clamp without a camera. The transport (/dev/motorDev) and the
 // stepping thread stay private to src/act_gpiostep.c.
 
@@ -10,12 +10,11 @@
 
 #include "proto.h"
 
-// The board description, read from GS_CONF_PATH. Everything here is a property of
-// the camera, not of this plugin: which way the coils turn the head, how far it
-// can turn before the gearbox hits its stop, and how fast the motors may be
-// stepped without losing steps. A board that ships no file gets the defaults,
-// which drive the motors but know no limits.
-#define GS_CONF_PATH "/etc/gpiostep.conf"
+// The board description, from the ptz.head* keys of majestic.yaml (gs_config_read).
+// Everything here is a property of the camera, not of this plugin: which way the
+// coils turn the head, how far it can turn before the gearbox hits its stop, and
+// how fast the motors may be stepped without losing steps. A board that sets none
+// gets the defaults, which drive the motors but know no limits.
 
 enum { GS_PAN = 0, GS_TILT = 1, GS_AXES = 2 };
 
@@ -47,10 +46,19 @@ typedef struct GsConfig {
 
 void gs_config_defaults(GsConfig *c);
 
-// Apply one `key=value` line. Blank lines and `#` comments are accepted and
-// change nothing. Returns false for a line that is neither, or for a value out
-// of range, leaving the config as it was.
-bool gs_config_line(GsConfig *c, const char *line);
+// The rates the module steps at, in steps per second: 625 is a microstep each
+// 200 us, the fastest a stepper of this class follows unloaded; 2 is 62.5 ms a
+// step, inside the 100 ms a running ioctl may take.
+#define GS_SPEED_MIN 2
+#define GS_SPEED_MAX 625
+
+// The defaults, then what majestic.yaml says (the head keys in settings.c).
+void gs_config_read(GsConfig *c);
+
+// The per-microstep delay for a rate in steps per second (a step is 8
+// microsteps), or `def_us` for 0 and for a rate outside GS_SPEED_MIN..MAX, which
+// the module cannot step at.
+int gs_delay_of_speed(int steps_per_s, int def_us);
 
 // The delay the homing seek steps an axis at: home_delay_us, or delay_us when
 // that is slower still. Never faster than either.

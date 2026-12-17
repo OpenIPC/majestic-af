@@ -2,11 +2,12 @@
 
 #include "settings.h"
 
-#include <limits.h>
 #include <pthread.h>
 #include <stddef.h>
 
+#include "act_ms32006.h"   // the MS32006 head's ranges
 #include "act_ms41908.h"   // the MS41908 lens's defaults
+#include "proto.h"         // PTZ_STEPS_MAX
 #include "majestic/af_plugin_abi.h"
 #include "majestic/log.h"
 
@@ -29,17 +30,15 @@ bool setting_bool(const Setting *s) {
 
 // A value the owner wrote that is outside the key's range is not used, and
 // that is said: once per key and value, since some keys are read on every
-// retry of an open. A core that never declared the key answers 0, -1 or
-// INT_MIN for it; those are not the owner's and pass in silence.
+// retry of an open. Only a value majestic.yaml holds: for a key it does not
+// hold (a core that never declared it), config_get_string answers NULL and
+// config_get_int a 0, -1 or INT_MIN that is nobody's.
 #define SETTINGS_TRACKED 64
 static pthread_mutex_t warn_mu = PTHREAD_MUTEX_INITIALIZER;
 static const Setting *warned_key[SETTINGS_TRACKED];
 static int warned_value[SETTINGS_TRACKED];
 
 static void warn_out_of_range(const Setting *s, int v) {
-    if (v == 0 || v == -1 || v == INT_MIN) {
-        return;
-    }
     pthread_mutex_lock(&warn_mu);
     unsigned i = 0;
     while (i < SETTINGS_TRACKED && warned_key[i] && warned_key[i] != s) {
@@ -59,7 +58,7 @@ static void warn_out_of_range(const Setting *s, int v) {
 int setting_int(const Setting *s) {
     int v = config_get_int("ptz", s->key);
     int r = setting_int_of(s, v);
-    if (r != v) {
+    if (r != v && config_get_string("ptz", s->key)) {
         warn_out_of_range(s, v);
     }
     return r;
@@ -182,6 +181,96 @@ const Setting SET_FRAME_HEIGHT = INT("frameHeight", 0, 0, 2000, "steps", "Frame 
     "motorsd only: 1x tilt travel in 10 ms steps (100 = 1 s, max 2000 so edge moves fit "
     "ptzstep; 0 disables).");
 
+
+// ---- a pan/tilt head of stepper motors: gpiostep and ms32006 -----------------
+// What the board's head is like. A key both heads have means the same on each;
+// where their figures differ by default, 0 is "the backend's own".
+
+const Setting SET_HEAD_PAN_TRAVEL = INT("headPanTravel", 0, 0, 100000, "steps",
+    "Head pan travel", "gpiostep and ms32006 heads: steps from one pan stop to the other. "
+    "0: not known, so no soft limits, no position and no calibration on that axis.");
+
+const Setting SET_HEAD_TILT_TRAVEL = INT("headTiltTravel", 0, 0, 100000, "steps",
+    "Head tilt travel", "gpiostep and ms32006 heads: steps from one tilt stop to the other. "
+    "0: not known.");
+
+const Setting SET_HEAD_PAN_LEFT = BOOL("headPanLeft", 1, "Head pans left forward",
+    "gpiostep and ms32006 heads: the pan motor's forward direction turns the head left. "
+    "Off: it turns it right. The wiring decides it.");
+
+const Setting SET_HEAD_TILT_UP = BOOL("headTiltUp", 1, "Head tilts up forward",
+    "gpiostep and ms32006 heads: the tilt motor's forward direction turns the head up. "
+    "Off: it turns it down.");
+
+const Setting SET_HEAD_PAN_SPEED = INT("headPanSpeed", 0, 0, MS6_SPEED_MAX, "steps/s",
+    "Head pan speed", "gpiostep and ms32006 heads: the top pan rate, what a move runs at "
+    "when no speed is asked for. 0: the head's own (gpiostep 62, ms32006 600).");
+
+const Setting SET_HEAD_TILT_SPEED = INT("headTiltSpeed", 0, 0, MS6_SPEED_MAX, "steps/s",
+    "Head tilt speed", "gpiostep and ms32006 heads: the top tilt rate. 0: the head's own "
+    "(gpiostep 41, ms32006 600).");
+
+const Setting SET_HEAD_CALIBRATE = BOOL("headCalibrate", 0, "Calibrate the head",
+    "gpiostep and ms32006 heads: drive each axis into its stops to learn where the head is, "
+    "once per boot, or when no saved position can be restored. Needs the travel.");
+
+const Setting SET_HEAD_PAN_CALIBRATE_SPEED = INT("headPanCalibrateSpeed", 0, 0, MS6_SPEED_MAX,
+    "steps/s", "Head pan calibration speed",
+    "gpiostep and ms32006 heads: the pan rate of the seek into the stops, never faster than "
+    "the pan speed. 0: the head's own.");
+
+const Setting SET_HEAD_TILT_CALIBRATE_SPEED = INT("headTiltCalibrateSpeed", 0, 0, MS6_SPEED_MAX,
+    "steps/s", "Head tilt calibration speed",
+    "gpiostep and ms32006 heads: the tilt rate of the seek into the stops. 0: the head's own.");
+
+const Setting SET_HEAD_PAN_FRAME = INT("headPanFrame", 0, 0, 2 * PTZ_STEPS_MAX, "steps",
+    "Head steps per frame across", "gpiostep head: the pan steps that turn the picture by "
+    "its whole width, so a point tapped on it can be centred. 0: not known.");
+
+const Setting SET_HEAD_TILT_FRAME = INT("headTiltFrame", 0, 0, 2 * PTZ_STEPS_MAX, "steps",
+    "Head steps per frame down", "gpiostep head: the tilt steps that turn the picture by its "
+    "whole height. 0: not known.");
+
+const Setting SET_HEAD_DEVICE = STRING("headDevice", "/dev/i2c-2", NULL, "Head I2C bus",
+    "ms32006 head: the I2C character device the chip is on.");
+
+const Setting SET_HEAD_ADDRESS = INT("headAddress", 0x10, 0x08, 0x77, NULL, "Head I2C address",
+    "ms32006 head: the chip's 7-bit address on the bus.");
+
+const Setting SET_HEAD_PAN_START_SPEED = INT("headPanStartSpeed", 0, 0, MS6_SPEED_MAX,
+    "steps/s", "Head pan start speed", "ms32006 head: the pan rate a move starts at before "
+    "it ramps up. 0: 350.");
+
+const Setting SET_HEAD_TILT_START_SPEED = INT("headTiltStartSpeed", 0, 0, MS6_SPEED_MAX,
+    "steps/s", "Head tilt start speed", "ms32006 head: the tilt rate a move starts at. A tilt "
+    "motor lifting the head stalls if started too fast. 0: 350.");
+
+const Setting SET_HEAD_RAMP_STEPS = INT("headRampSteps", 600, 0, MS6_RAMP_MAX, "steps",
+    "Head ramp", "ms32006 head: the steps over which a move goes from its start speed to its "
+    "speed. 0 starts every move at speed.");
+
+const Setting SET_HEAD_RESTORE = BOOL("headRestore", 1, "Restore the head's position",
+    "ms32006 head: take the position the last run saved, rather than calibrate again.");
+
+const Setting SET_HEAD_RECALIBRATE_STEPS = INT("headRecalibrateSteps", 0, 0, 10000000, "steps",
+    "Head recalibration interval", "ms32006 head: calibrate an axis again once it has turned "
+    "this many steps since it last was, so missed steps do not add up. 0: never.");
+
+const Setting SET_HEAD_RECALIBRATE_IDLE_MS = INT("headRecalibrateIdleMs", 30000, 1000, 3600000,
+    "ms", "Head recalibration wait", "ms32006 head: how long the head must stand still before "
+    "a recalibration that is due runs.");
+
+const Setting SET_HEAD_POSITION_FILE = STRING("headPositionFile", MS6_POS_PATH, NULL,
+    "Head position file", "ms32006 head: where the counted position is kept across a restart. "
+    "On tmpfs it lasts until the next boot; on flash it outlasts it.");
+
+const Setting SET_HEAD_PRESET_FILE = STRING("headPresetFile", MS6_PRESET_PATH, NULL,
+    "Head preset file", "ms32006 head: where the stored positions are kept.");
+
+const Setting SET_HEAD_CALIBRATE_OVER = INT("headCalibrateOver", -1, -1, 100000, "steps",
+    "Head calibration overrun", "ms32006 head: steps the seek runs past the travel, against "
+    "the stop. -1: the head's own.");
+
 const Setting *const settings_all[] = {
     &SET_HEAD,
     &SET_HEAD_PORT,
@@ -203,5 +292,27 @@ const Setting *const settings_all[] = {
     &SET_AF_TRIGGER,
     &SET_FRAME_WIDTH,
     &SET_FRAME_HEIGHT,
+    &SET_HEAD_PAN_TRAVEL,
+    &SET_HEAD_TILT_TRAVEL,
+    &SET_HEAD_PAN_LEFT,
+    &SET_HEAD_TILT_UP,
+    &SET_HEAD_PAN_SPEED,
+    &SET_HEAD_TILT_SPEED,
+    &SET_HEAD_CALIBRATE,
+    &SET_HEAD_PAN_CALIBRATE_SPEED,
+    &SET_HEAD_TILT_CALIBRATE_SPEED,
+    &SET_HEAD_PAN_FRAME,
+    &SET_HEAD_TILT_FRAME,
+    &SET_HEAD_DEVICE,
+    &SET_HEAD_ADDRESS,
+    &SET_HEAD_PAN_START_SPEED,
+    &SET_HEAD_TILT_START_SPEED,
+    &SET_HEAD_RAMP_STEPS,
+    &SET_HEAD_RESTORE,
+    &SET_HEAD_RECALIBRATE_STEPS,
+    &SET_HEAD_RECALIBRATE_IDLE_MS,
+    &SET_HEAD_CALIBRATE_OVER,
+    &SET_HEAD_POSITION_FILE,
+    &SET_HEAD_PRESET_FILE,
     NULL,
 };

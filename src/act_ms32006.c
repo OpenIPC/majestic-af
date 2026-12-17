@@ -27,11 +27,11 @@
 // clears both, and every GO write puts back the coil bits it read, so the
 // pulse and the moves cannot disturb each other.
 //
-// What the head looks like is the board's to say, in MS6_CONF_PATH. With a
+// What the head looks like is the board's to say, in majestic.yaml. With a
 // travel known, the position is taken from the file the last run saved or
 // counted from a calibration seek into the stops, and every move is then clamped
-// short of them. The seek runs at open only where the board file asks for it
-// (calibrate=1) and only on an axis the saved file did not vouch for, and at
+// short of them. The seek runs at open only where the board asks for it
+// (ptz.headCalibrate) and only on an axis the saved file did not vouch for, and at
 // any time an operator asks for one. Without a travel the axis moves
 // unclamped and reports no position.
 
@@ -228,22 +228,11 @@ static enum Ms6Health s_refused_why;
 static const char *axis_name(int axis) { return axis == MS6_PAN ? "pan" : "tilt"; }
 
 static void load_config(void) {
-    ms6_config_defaults(&s_cfg);
-    FILE *f = fopen(MS6_CONF_PATH, "r");
-    if (!f) {
-        log_w("ms32006: no %s, so no travel limits, no position and no calibration", MS6_CONF_PATH);
-        return;
+    ms6_config_read(&s_cfg);
+    if (!s_cfg.travel[MS6_PAN] && !s_cfg.travel[MS6_TILT]) {
+        log_w("ms32006: no ptz.headPanTravel or ptz.headTiltTravel, so no travel limits, no "
+              "position and no calibration");
     }
-    char line[160];
-    int n = 0;
-    while (fgets(line, sizeof line, f)) {
-        n++;
-        line[strcspn(line, "\r\n")] = 0;
-        if (!ms6_config_line(&s_cfg, line)) {
-            log_w("ms32006: %s:%d: ignoring '%s'", MS6_CONF_PATH, n, line);
-        }
-    }
-    fclose(f);
 }
 
 static bool limited(int axis) { return s_cfg.travel[axis] > 0; }
@@ -1421,7 +1410,7 @@ static bool ms6_admits(enum PtzVerb v) {
 
 // The board's `calibrate` key does not enter into it: that key says whether
 // the head may be driven into its stops unprompted, at open. An operator who
-// asks has prompted it. The board file is read on every open attempt, so this
+// asks has prompted it. The settings are read on every open attempt, so this
 // still answers while the chip is not working, and the request is then
 // refused as unavailable.
 static bool ms6_can_calibrate(void) {

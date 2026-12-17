@@ -70,8 +70,8 @@ the copy in majestic in the same breath.
 - `src/act_gpiostep.c` — a pan/tilt head of two 4-wire steppers driven straight off
   GPIO by OpenIPC/firmware's `gpiostep.ko` (`/dev/motorDev`, one ioctl per move):
   the Goke GK7205V510 PTZ cameras. A stepping thread in act_ms41908's shape, homing
-  into both gearbox stops once per boot, soft limits from `/etc/gpiostep.conf`.
-- `src/gpiostep_calc.c` — its pure logic (the config parser, verb→axis/direction,
+  into both gearbox stops once per boot, soft limits from the `ptz.head*` keys.
+- `src/gpiostep_calc.c` — its logic (the head settings, verb→axis/direction,
   the soft-limit clamp), pinned by `tests/gpiostep_test.c`.
 - `src/act_kmotor.c` — the Xiongmai V200 series' pan/tilt heads through their
   motor driver (`kmotor.ko` / OpenIPC's `open_motor.ko`, `/dev/motor`), which steps
@@ -84,7 +84,7 @@ the copy in majestic in the same breath.
   so `tests/ms32006_test.c` runs the backend, thread and all, on a register model of
   the chip with a clock of its own (`tests/ms32006_fake.c`).
 - `src/ms32006_calc.c` holds its pure logic: the register bytes, the ramp, the
-  clamp, the board file `/etc/ms32006.conf`.
+  clamp, the head settings.
 - `src/motion.c` — the motor's single owner. Holds the arbitration — one verb on
   the wire at a time, the watchdog that stops a manual move on its deadline, the
   after-zoom booking — and reaches the wire ONLY through the actuator vtable.
@@ -211,10 +211,11 @@ vtable is the seam: motion.c keeps the arbitration and reaches the wire only thr
   ~100 ms) at a time while it is
   held, so a stop lands within ~50 ms. `has()` is up/down/left/right/stop only, so
   `motion_can_focus()` is false and `/autofocus` answers `unavailable`. The board
-  describes the head in `/etc/gpiostep.conf` (`pan_travel`, `tilt_travel`, `pan_left`,
-  `tilt_up`, the per-step delays, `home`, and `pan_home_delay_us` /
-  `tilt_home_delay_us`, which the seek runs at -- default 2000/3000, and never faster
-  than the running delays). With a travel known the position is
+  describes the head in the `ptz.head*` keys of majestic.yaml (`headPanTravel`,
+  `headTiltTravel`, `headPanLeft`, `headTiltUp`, the rates `headPanSpeed` /
+  `headTiltSpeed`, `headCalibrate`, and `headPanCalibrateSpeed` /
+  `headTiltCalibrateSpeed`, which the seek runs at -- 62/41 steps/s by default, and
+  never faster than the running rates). With a travel known the position is
   dead-reckoned from a homing seek into both stops, done once per boot and kept in
   `/tmp/gpiostep.pos` across majestic restarts, and every move is clamped short of
   the stops. All of that is per axis. A stop ends the seek, directions are refused
@@ -239,9 +240,9 @@ new backend is reachable only by editing majestic.yaml.
 
 **`majestic.yaml` is the only configuration file.** A setting, a board's figure
 included, is a ptz key there -- never a file of the plugin's own under `/etc`. The
-board files the MS41908, gpiostep and MS32006 backends still read
-(`/etc/ms41908.conf`, `/etc/gpiostep.conf`, `/etc/ms32006.conf`) are being moved into
-`settings.c`; add nothing to them.
+board file the MS41908 backend still reads (`/etc/ms41908.conf`) is being moved into
+`settings.c`; add nothing to it. The heads (gpiostep, ms32006) share the `head*` keys
+wherever a figure means the same on both.
 
 Not every key this plugin reads is one it declares. The wire settings (`enabled`,
 `actuator`, `port`, `baud`, `address`, `pulse`, `focusMode`) are majestic's: it

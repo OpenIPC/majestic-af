@@ -1,13 +1,15 @@
-// The gpiostep backend's pure logic: the board config parser, verb -> axis, and the
-// soft-limit clamp. No device, no thread, no HAL seam, so tests/gpiostep_test.c
-// links it with nothing stubbed.
+// The gpiostep backend's logic: the board's settings, verb -> axis, and the
+// soft-limit clamp. No device and no thread; the settings come through
+// settings.c, so tests/gpiostep_test.c stubs the core's config and nothing else.
 
 #include "act_gpiostep.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "settings.h"
+#include "majestic/log.h"
 
 void gs_config_defaults(GsConfig *c) {
     c->travel[GS_PAN] = 0;
@@ -25,83 +27,37 @@ void gs_config_defaults(GsConfig *c) {
     c->frame_steps[GS_TILT] = 0;
 }
 
-static bool parse_int(const char *s, long lo, long hi, long *out) {
-    char *end;
-    long v = strtol(s, &end, 10);
-    while (*end && isspace((unsigned char)*end)) {
-        end++;
+int gs_delay_of_speed(int steps_per_s, int def_us) {
+    if (steps_per_s < GS_SPEED_MIN || steps_per_s > GS_SPEED_MAX) {
+        return def_us;
     }
-    if (end == s || *end || v < lo || v > hi) {
-        return false;
-    }
-    *out = v;
-    return true;
+    return (int)((1000000L + 4L * steps_per_s) / (8L * steps_per_s));
 }
 
-bool gs_config_line(GsConfig *c, const char *line) {
-    while (*line && isspace((unsigned char)*line)) {
-        line++;
+// A rate the module cannot step at is said, as a value out of a key's range is.
+static int delay_of(const Setting *s, int def_us) {
+    int hz = setting_int(s);
+    int d = gs_delay_of_speed(hz, def_us);
+    if (hz > 0 && gs_delay_of_speed(hz, 0) == 0) {
+        log_w("gpiostep: ptz.%s=%d is outside the %d..%d steps/s the module steps at; "
+              "using the head's own", s->key, hz, GS_SPEED_MIN, GS_SPEED_MAX);
     }
-    if (!*line || *line == '#') {
-        return true;
-    }
-    const char *eq = strchr(line, '=');
-    if (!eq) {
-        return false;
-    }
-    size_t klen = (size_t)(eq - line);
-    while (klen && isspace((unsigned char)line[klen - 1])) {
-        klen--;
-    }
-    const char *val = eq + 1;
-    while (*val && isspace((unsigned char)*val)) {
-        val++;
-    }
+    return d;
+}
 
-    // Travel up to 100000 steps: the heads this was written for turn 580 and 170;
-    // anything bigger than this is a typo, not a gearbox. Delays from 200 us (the
-    // fastest a stepper of this class follows unloaded) to 100 ms.
-    static const struct {
-        const char *key;
-        long lo, hi;
-    } keys[] = {
-        {"pan_travel", 0, 100000},  {"tilt_travel", 0, 100000},
-        {"pan_left", -1, 1},        {"tilt_up", -1, 1},
-        {"pan_delay_us", 200, 100000}, {"tilt_delay_us", 200, 100000},
-        {"home", 0, 1},
-        {"pan_home_delay_us", 200, 100000}, {"tilt_home_delay_us", 200, 100000},
-        {"pan_frame_steps", 0, 2 * PTZ_STEPS_MAX}, {"tilt_frame_steps", 0, 2 * PTZ_STEPS_MAX},
-    };
-    for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
-        if (strlen(keys[i].key) != klen || strncmp(keys[i].key, line, klen)) {
-            continue;
-        }
-        long v;
-        if (!parse_int(val, keys[i].lo, keys[i].hi, &v)) {
-            return false;
-        }
-        switch (i) {
-        case 0: c->travel[GS_PAN] = (int)v; break;
-        case 1: c->travel[GS_TILT] = (int)v; break;
-        case 2:
-            if (!v) return false;   // a sign, so +1 or -1, never 0
-            c->left_sign = (int)v;
-            break;
-        case 3:
-            if (!v) return false;
-            c->up_sign = (int)v;
-            break;
-        case 4: c->delay_us[GS_PAN] = (int)v; break;
-        case 5: c->delay_us[GS_TILT] = (int)v; break;
-        case 6: c->home = v != 0; break;
-        case 7: c->home_delay_us[GS_PAN] = (int)v; break;
-        case 8: c->home_delay_us[GS_TILT] = (int)v; break;
-        case 9: c->frame_steps[GS_PAN] = (int)v; break;
-        case 10: c->frame_steps[GS_TILT] = (int)v; break;
-        }
-        return true;
-    }
-    return false;
+void gs_config_read(GsConfig *c) {
+    gs_config_defaults(c);
+    c->travel[GS_PAN] = setting_int(&SET_HEAD_PAN_TRAVEL);
+    c->travel[GS_TILT] = setting_int(&SET_HEAD_TILT_TRAVEL);
+    c->left_sign = setting_bool(&SET_HEAD_PAN_LEFT) ? 1 : -1;
+    c->up_sign = setting_bool(&SET_HEAD_TILT_UP) ? 1 : -1;
+    c->delay_us[GS_PAN] = delay_of(&SET_HEAD_PAN_SPEED, c->delay_us[GS_PAN]);
+    c->delay_us[GS_TILT] = delay_of(&SET_HEAD_TILT_SPEED, c->delay_us[GS_TILT]);
+    c->home = setting_bool(&SET_HEAD_CALIBRATE);
+    c->home_delay_us[GS_PAN] = delay_of(&SET_HEAD_PAN_CALIBRATE_SPEED, c->home_delay_us[GS_PAN]);
+    c->home_delay_us[GS_TILT] = delay_of(&SET_HEAD_TILT_CALIBRATE_SPEED, c->home_delay_us[GS_TILT]);
+    c->frame_steps[GS_PAN] = setting_int(&SET_HEAD_PAN_FRAME);
+    c->frame_steps[GS_TILT] = setting_int(&SET_HEAD_TILT_FRAME);
 }
 
 int gs_home_delay(const GsConfig *c, int axis) {
