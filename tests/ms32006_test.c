@@ -287,7 +287,7 @@ TEST the_board_settings(void) {
 TEST settings_out_of_range_are_the_defaults(void) {
     Ms6Config c;
     cfg_lines("headPanSpeed=50\nheadTiltTravel=-7\nheadDevice=i2c-2\n"
-              "headRecalibrateIdleMs=10\nheadAddress=0x80\n");
+              "headRecalibrateIdleMs=0\nheadAddress=0\n");
     pthread_mutex_lock(&t_mu);
     logbuf[0] = 0;
     pthread_mutex_unlock(&t_mu);
@@ -300,8 +300,9 @@ TEST settings_out_of_range_are_the_defaults(void) {
     ASSERT(logged("ptz.headPanSpeed=50"));
     ASSERT(logged("ptz.headTiltTravel=-7"));
     ASSERT(logged("ptz.headDevice='i2c-2'"));
-    ASSERT(logged("ptz.headRecalibrateIdleMs=10"));
-    ASSERT(logged("ptz.headAddress=128"));
+    ASSERT(logged("ptz.headRecalibrateIdleMs=0 is outside 1000..3600000"));
+    ASSERT(logged("ptz.headAddress=0 is outside 8..119"));
+    ASSERT(logged("ptz.headTiltTravel=-7 is outside 0..100000"));
     PASS();
 }
 

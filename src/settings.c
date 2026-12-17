@@ -2,7 +2,6 @@
 
 #include "settings.h"
 
-#include <limits.h>
 #include <pthread.h>
 #include <stddef.h>
 
@@ -31,17 +30,15 @@ bool setting_bool(const Setting *s) {
 
 // A value the owner wrote that is outside the key's range is not used, and
 // that is said: once per key and value, since some keys are read on every
-// retry of an open. A core that never declared the key answers 0, -1 or
-// INT_MIN for it; those are not the owner's and pass in silence.
+// retry of an open. Only a value majestic.yaml holds: for a key it does not
+// hold (a core that never declared it), config_get_string answers NULL and
+// config_get_int a 0, -1 or INT_MIN that is nobody's.
 #define SETTINGS_TRACKED 64
 static pthread_mutex_t warn_mu = PTHREAD_MUTEX_INITIALIZER;
 static const Setting *warned_key[SETTINGS_TRACKED];
 static int warned_value[SETTINGS_TRACKED];
 
 static void warn_out_of_range(const Setting *s, int v) {
-    if (v == 0 || v == -1 || v == INT_MIN) {
-        return;
-    }
     pthread_mutex_lock(&warn_mu);
     unsigned i = 0;
     while (i < SETTINGS_TRACKED && warned_key[i] && warned_key[i] != s) {
@@ -61,7 +58,7 @@ static void warn_out_of_range(const Setting *s, int v) {
 int setting_int(const Setting *s) {
     int v = config_get_int("ptz", s->key);
     int r = setting_int_of(s, v);
-    if (r != v) {
+    if (r != v && config_get_string("ptz", s->key)) {
         warn_out_of_range(s, v);
     }
     return r;
