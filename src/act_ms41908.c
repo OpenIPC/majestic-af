@@ -26,7 +26,7 @@
 // The motor only STEPS while the ISP pipeline is producing VD timing, so majestic
 // must be streaming for motion — SPI register access (init) needs no streamer.
 //
-// Another board says how it differs in MS_CONF_PATH (ms_board_line): its spidev,
+// Another board says how it differs in the ptz.lens* keys (ms_board_read): its spidev,
 // whether the Hi3516A registers above exist, the GPIO that carries VD_FZ, each
 // motor's gear ratio and wiring, and the lens figures. A lens with no focus
 // statistic to search can carry a zoom-to-focus table, along which focus follows
@@ -149,7 +149,7 @@ static float s_zoom_seed_mag = -1.0f;
 // focus on the zoom motor, for a lens wired the other way round to the chip.
 static MsLens s_lens = MS_LENS_DEFAULT;
 static bool s_swap = false;
-// The board, read from MS_CONF_PATH at open, and the bus that reaches the chip
+// The board, read from majestic.yaml at open, and the bus that reaches the chip
 // (NULL while closed). A test may put its own bus in place (ms41908_set_io).
 static MsBoard s_board;
 static const MsIo *s_io = NULL;
@@ -487,7 +487,8 @@ static void sysfs_close(void) {
 
 static bool sysfs_open(const MsBoard *b) {
     if (b->strobe_gpio < 0) {
-        log_e("ms41908: %s names no strobe_gpio for VD_FZ", MS_CONF_PATH);
+        log_e("ms41908: ptz.lensHisilicon is off and ptz.lensStrobeGpio names no GPIO for "
+              "VD_FZ");
         return false;
     }
     if (!spidev_open(b)) return false;
@@ -1249,106 +1250,55 @@ static void *step_thread(void *arg) {
 
 // ---- vtable ops ------------------------------------------------------------
 
-// The WebUI still shows a ptz.lens* setting the board file decides. Said at every
-// open for each one whose value the file overrides, so an owner who changes the
-// setting and sees nothing happen can find out why. majestic holds a setting nobody
-// touched at its schema default, and nothing tells that apart from one set to the
-// default, so only a value off the default is said.
-static void board_overrides(const char *setting, const char *key, const char *board,
-                            const char *ignored) {
-    log_i("ms41908: %s sets %s=%s, so ptz.%s (%s) is not used", MS_CONF_PATH, key, board,
-          setting, ignored);
-}
-
-// A value outside the setting's range reads as its default (setting_int), so
-// it is never said.
-static void board_overrides_int(const Setting *setting, const char *key, int board) {
-    int v = setting_int(setting);
-    if (v == setting->def || v == board) return;
-    char b[16], s[16];
-    snprintf(b, sizeof b, "%d", board);
-    snprintf(s, sizeof s, "%d", v);
-    board_overrides(setting->key, key, b, s);
-}
-
-static void board_overrides_bool(const Setting *setting, const char *key, const char *board_val,
-                                 bool board) {
-    bool v = setting_bool(setting);
-    if (v != (setting->def != 0) && v != board)
-        board_overrides(setting->key, key, board_val, v ? "true" : "false");
-}
-
-static void ms_board_overrides(const MsBoard *b) {
-    if (b->travel[MS_ZOOM] > 0)
-        board_overrides_int(&SET_LENS_ZOOM_STEPS, "zoom_travel", b->travel[MS_ZOOM]);
-    if (b->travel[MS_FOCUS] > 0)
-        board_overrides_int(&SET_LENS_FOCUS_STEPS, "focus_travel", b->travel[MS_FOCUS]);
-    if (b->zoom_mag > 0) {
-        int v = setting_int(&SET_LENS_ZOOM_MAX);
-        if (v != SET_LENS_ZOOM_MAX.def && (float)v != b->zoom_mag) {
-            char m[16], s[16];
-            snprintf(m, sizeof m, "%.2f", b->zoom_mag);
-            snprintf(s, sizeof s, "%d", v);
-            board_overrides("lensZoomMax", "zoom_mag", m, s);
-        }
-    }
-    if (b->zoom_home_wide >= 0)
-        board_overrides_bool(&SET_LENS_ZOOM_REVERSED, "zoom_home",
-                             b->zoom_home_wide ? "wide" : "tele", b->zoom_home_wide != 0);
-    if (b->swap >= 0)
-        board_overrides_bool(&SET_LENS_SWAP, "swap", b->swap ? "1" : "0", b->swap != 0);
-    if (b->home >= 0)
-        board_overrides_bool(&SET_LENS_HOME, "home", b->home ? "1" : "0", b->home != 0);
-}
-
-// A figure the board file gives is the board's; ptz.lens* say the rest.
+// The lens, from ptz.lens*.
 static void ms_lens_from_config(void) {
     MsLens l = MS_LENS_DEFAULT;
-    const MsBoard *b = &s_board;
-    ms_board_overrides(b);
-    l.zoom_max = b->travel[MS_ZOOM] > 0 ? b->travel[MS_ZOOM]
-                                        : setting_int(&SET_LENS_ZOOM_STEPS);
-    l.focus_max = b->travel[MS_FOCUS] > 0 ? b->travel[MS_FOCUS]
-                                          : setting_int(&SET_LENS_FOCUS_STEPS);
-    l.mag_max = b->zoom_mag > 0 ? b->zoom_mag
-                                : (float)setting_int(&SET_LENS_ZOOM_MAX);
-    l.zoom_reversed = b->zoom_home_wide >= 0 ? b->zoom_home_wide != 0
-                                             : setting_bool(&SET_LENS_ZOOM_REVERSED);
-    l.focus_reversed = b->focus_home_far > 0;
+    l.zoom_max = setting_int(&SET_LENS_ZOOM_STEPS);
+    l.focus_max = setting_int(&SET_LENS_FOCUS_STEPS);
+    l.mag_max = setting_number(&SET_LENS_ZOOM_MAX);
+    // 1x is no zoom at all, and the curve from MS_MAG_MIN to it would divide by nothing.
+    if (!(l.mag_max > MS_MAG_MIN)) {
+        log_w("ms41908: ptz.%s=%.2f is no zoom; using %d", SET_LENS_ZOOM_MAX.key,
+              (double)l.mag_max, SET_LENS_ZOOM_MAX.def);
+        l.mag_max = (float)SET_LENS_ZOOM_MAX.def;
+    }
+    l.zoom_reversed = setting_bool(&SET_LENS_ZOOM_REVERSED);
+    l.focus_reversed = setting_bool(&SET_LENS_FOCUS_REVERSED);
     s_lens = l;
-    s_swap = b->swap >= 0 ? b->swap != 0 : setting_bool(&SET_LENS_SWAP);
-    s_lens_home = b->home >= 0 ? b->home != 0 : setting_bool(&SET_LENS_HOME);
+    s_swap = setting_bool(&SET_LENS_SWAP);
+    s_lens_home = setting_bool(&SET_LENS_HOME);
     // af3 sizes its search from the focus travel: the vtable carries this lens's. Not the
     // backlash, though: gear slack is the gear's, a fixed number of steps whatever the travel, and
     // scaling it with a longer lensFocusSteps made af3 overshoot the crest by that much more.
     act_ms41908.focus_steps = l.focus_max;
-    act_ms41908.own_focus = !b->autofocus;
+    act_ms41908.own_focus = !s_board.autofocus;
 }
 
-static void ms_board_load(void) {
-    ms_board_defaults(&s_board);
-    FILE *f = fopen(MS_CONF_PATH, "r");
-    if (!f) return;
-    // Room for a track table of MS_TRACK_MAX points of the widest figures, spaced out:
-    // MS_LINE_MAX characters, the newline and the terminator.
-    char line[MS_LINE_MAX + 2];
-    int n = 0;
-    while (fgets(line, sizeof line, f)) {
-        n++;
-        size_t len = strcspn(line, "\r\n");
-        if (!line[len] && !feof(f)) {
-            // Longer than the buffer: the rest of it would read as lines of their own.
-            int c;
-            while ((c = fgetc(f)) != EOF && c != '\n') {}
-            log_w("ms41908: %s:%d: ignoring a line longer than %d characters", MS_CONF_PATH, n,
-                  MS_LINE_MAX);
-            continue;
-        }
-        line[len] = 0;
-        if (!ms_board_line(&s_board, line))
-            log_w("ms41908: %s:%d: ignoring '%s'", MS_CONF_PATH, n, line);
-    }
-    fclose(f);
+void ms_board_read(MsBoard *b) {
+    ms_board_defaults(b);
+    const char *dev = setting_string(&SET_LENS_SPIDEV);
+    size_t n = strlen(dev);
+    if (n < 2 || n >= sizeof b->spidev || dev[0] != '/')
+        log_w("ms41908: ptz.%s='%s' is not an absolute path; using %s", SET_LENS_SPIDEV.key, dev,
+              b->spidev);
+    else
+        snprintf(b->spidev, sizeof b->spidev, "%s", dev);
+    b->spi_mode = setting_int(&SET_LENS_SPI_MODE);
+    b->spi_hz = setting_int(&SET_LENS_SPI_HZ);
+    b->hisilicon = setting_bool(&SET_LENS_HISILICON);
+    b->strobe_gpio = setting_int(&SET_LENS_STROBE_GPIO);
+    b->units[MS_ZOOM] = setting_int(&SET_LENS_ZOOM_UNITS);
+    b->units[MS_FOCUS] = setting_int(&SET_LENS_FOCUS_UNITS);
+    b->reverse[MS_ZOOM] = setting_bool(&SET_LENS_ZOOM_INVERTED);
+    b->reverse[MS_FOCUS] = setting_bool(&SET_LENS_FOCUS_INVERTED);
+    b->stop_clear = setting_int(&SET_LENS_STOP_CLEAR);
+    b->wait_stream = setting_bool(&SET_LENS_WAIT_STREAM);
+    b->autofocus = setting_bool(&SET_LENS_AUTOFOCUS);
+    b->zoom_out_overshoot = setting_int(&SET_LENS_ZOOM_OVERSHOOT);
+    const char *track = setting_string(&SET_LENS_TRACK);
+    if (*track && !ms_board_track(b, track))
+        log_w("ms41908: ptz.%s='%s' is not a table of zoom:focus, zoom ascending; no tracking",
+              SET_LENS_TRACK.key, track);
 }
 
 static bool ms_open(void) {
@@ -1357,7 +1307,7 @@ static bool ms_open(void) {
         pthread_mutex_unlock(&s_mu);
         return true;
     }
-    ms_board_load();
+    ms_board_read(&s_board);
     const MsIo *io = s_test_io ? s_test_io : s_board.hisilicon ? &hisi_io : &sysfs_io;
     if (!io->open(&s_board)) {
         pthread_mutex_unlock(&s_mu);

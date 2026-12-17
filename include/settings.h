@@ -13,13 +13,13 @@
 
 #include "actuator.h"   // ActuatorChoice: a value a string setting may take
 
-typedef enum { SETTING_BOOL, SETTING_INT, SETTING_STRING } SettingType;
+typedef enum { SETTING_BOOL, SETTING_INT, SETTING_STRING, SETTING_NUMBER } SettingType;
 
 typedef struct Setting {
     const char *key;     // under ptz
     SettingType type;
-    int def;             // BOOL (0/1) and INT
-    int min, max;        // INT: a value outside them reads as the default
+    int def;             // BOOL (0/1), INT and NUMBER
+    int min, max;        // INT, NUMBER: a value outside them reads as the default
     const char *def_str; // STRING
     // STRING: the i-th value it may take, NULL past the last; NULL: any string.
     const ActuatorChoice *(*choices)(unsigned i);
@@ -48,6 +48,12 @@ extern const Setting SET_HEAD_DEVICE, SET_HEAD_ADDRESS;
 extern const Setting SET_HEAD_PAN_START_SPEED, SET_HEAD_TILT_START_SPEED, SET_HEAD_RAMP_STEPS;
 extern const Setting SET_HEAD_RESTORE, SET_HEAD_RECALIBRATE_STEPS, SET_HEAD_RECALIBRATE_IDLE_MS;
 extern const Setting SET_HEAD_CALIBRATE_OVER, SET_HEAD_POSITION_FILE, SET_HEAD_PRESET_FILE;
+// the MS41908 lens: where the chip is and how the lens is wired to it
+extern const Setting SET_LENS_SPIDEV, SET_LENS_SPI_MODE, SET_LENS_SPI_HZ, SET_LENS_HISILICON;
+extern const Setting SET_LENS_STROBE_GPIO, SET_LENS_ZOOM_UNITS, SET_LENS_FOCUS_UNITS;
+extern const Setting SET_LENS_ZOOM_INVERTED, SET_LENS_FOCUS_INVERTED, SET_LENS_FOCUS_REVERSED;
+extern const Setting SET_LENS_STOP_CLEAR, SET_LENS_WAIT_STREAM, SET_LENS_AUTOFOCUS;
+extern const Setting SET_LENS_ZOOM_OVERSHOOT, SET_LENS_TRACK;
 
 // The value majestic.yaml holds. An integer outside the setting's range, and an
 // empty or missing string, read as the default: a core that never declared the
@@ -55,6 +61,7 @@ extern const Setting SET_HEAD_CALIBRATE_OVER, SET_HEAD_POSITION_FILE, SET_HEAD_P
 // integer and NULL for a string.
 bool setting_bool(const Setting *s);
 int setting_int(const Setting *s);
+float setting_number(const Setting *s);   // a NUMBER, which may have a fraction
 const char *setting_string(const Setting *s);   // never NULL
 
 // The same rules, on a value already read: pure, for the tests.

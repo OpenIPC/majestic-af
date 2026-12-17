@@ -253,32 +253,29 @@ at the end of every move (`ms41908: zoom at N of M ...`), which is how a lens's
 travel is measured on the camera. Between moves the lens stays held, with its coil
 current lowered to a third of full scale.
 
-A board other than the Hi3516A one describes itself in `/etc/ms41908.conf`, one
-`key=value` per line, each at most 1022 characters. Without the file nothing changes.
-A figure in the file takes precedence over the `ptz.lens*` setting for it, and those
-settings still supply anything the file leaves out. The WebUI still shows such a
-setting, so at every open the log names each one set away from its default that the file
-overrides, with both values.
+The lens is described by `ptz.lens*` keys in majestic.yaml, the only configuration
+file; the settings page offers them. A board that sets none is the Hi3516A board
+the backend was written for.
 
 | Key | Default | |
 |---|---|---|
-| `spidev` | `/dev/spidev1.0` | the chip's SPI device |
-| `spi_mode`, `spi_hz` | 0, 5000000 | clock polarity and phase (0..3) and rate; LSB first and chip select high are always set |
-| `hisilicon` | 1 | the Hi3516A pinmux, chip-enable GPIO, VD_FZ GPIO and done interrupt, through `/dev/mem` |
-| `strobe_gpio` | none | with `hisilicon=0`: the sysfs GPIO number of VD_FZ, exported if needed |
-| `zoom_units`, `focus_units` | 4 | PSUM units per counted step (the gear ratio); a burst never exceeds 255 units |
-| `zoom_reverse`, `focus_reverse` | 0 | the motor's direction bit is wired the other way |
-| `zoom_travel`, `focus_travel` | `ptz.lens*Steps` | steps from stop to stop |
-| `zoom_home`, `focus_home` | tele, near | which end the home stop (position 0) is |
-| `zoom_mag` | `ptz.lensZoomMax` | magnification at the tele end |
-| `swap`, `home` | `ptz.lensSwap`, `ptz.lensHome` | as those settings |
-| `stop_clear` | 100 | steps a move stays off the home stop |
-| `wait_stream` | 1 | hold every move until the focus statistic reads |
-| `autofocus` | 1 | 0: book no autofocus pass after a zoom (`/autofocus` still runs one) |
-| `track` | none | zoom-to-focus table, `zoom:focus,...` in steps from the home stops, zoom ascending |
-| `zoom_out_overshoot` | 0 | steps a zoom-out is carried on past where it stops and brought back, to take up the zoom gear's slack; 0 is off |
+| `lensSpidev` | `/dev/spidev1.0` | the chip's SPI device |
+| `lensSpiMode`, `lensSpiHz` | 0, 5000000 | clock polarity and phase (0..3) and rate; LSB first and chip select high are always set |
+| `lensHisilicon` | true | the Hi3516A pinmux, chip-enable GPIO, VD_FZ GPIO and done interrupt, through `/dev/mem` |
+| `lensStrobeGpio` | -1 | with `lensHisilicon` off: the sysfs GPIO number of VD_FZ, exported if needed |
+| `lensZoomUnits`, `lensFocusUnits` | 4 | PSUM units per counted step (the gear ratio); a burst never exceeds 255 units |
+| `lensZoomInverted`, `lensFocusInverted` | false | the motor's direction bit is wired the other way |
+| `lensZoomSteps`, `lensFocusSteps` | 2610, 1280 | steps from stop to stop |
+| `lensZoomReversed`, `lensFocusReversed` | false | the home stop (position 0) is the wide / far end, not tele / near |
+| `lensZoomMax` | 16 | magnification at the tele end; may have a fraction (2.9) |
+| `lensSwap`, `lensHome` | false | zoom and focus swapped; home both at start |
+| `lensStopClear` | 100 | steps a move stays off the home stop |
+| `lensWaitStream` | true | hold every move until the focus statistic reads |
+| `lensAutofocus` | true | off: book no autofocus pass after a zoom (`/autofocus` still runs one) |
+| `lensTrack` | empty | zoom-to-focus table, `zoom:focus,...` in steps from the home stops, zoom ascending |
+| `lensZoomOvershoot` | 0 | steps a zoom-out is carried on past where it stops and brought back, to take up the zoom gear's slack; 0 is off |
 
-With a `track` table, focus follows every zoom along the table (straight lines
+With a `lensTrack` table, focus follows every zoom along the table (straight lines
 between its points, flat past its ends), on the same VD_FZ pulses as the zoom. A
 focus move by hand or by an autofocus pass sets how far off the curve focus sits, and
 later zooms keep that distance. After homing with no saved focus, focus goes onto the
@@ -308,25 +305,26 @@ done signal. The travels, the magnification and the table were measured on its l
 the table for a subject 3 m away, approaching each point from the wide side. Its zoom
 gear has about 25 steps of slack, which the overshoot of 40 takes up.
 
-```
-spidev=/dev/spidev1.0
-spi_mode=3
-spi_hz=4000000
-hisilicon=0
-strobe_gpio=227
-zoom_units=16
-focus_units=20
-zoom_reverse=1
-zoom_travel=1044
-focus_travel=1290
-zoom_home=wide
-zoom_mag=1.88
-home=1
-stop_clear=8
-wait_stream=0
-autofocus=0
-track=8:872,158:659,308:450,443:313,593:208,750:133,900:92,1044:67
-zoom_out_overshoot=40
+```yaml
+ptz:
+  actuator: ms41908
+  lensSpiMode: 3
+  lensSpiHz: 4000000
+  lensHisilicon: false
+  lensStrobeGpio: 227
+  lensZoomUnits: 16
+  lensFocusUnits: 20
+  lensZoomInverted: true
+  lensZoomSteps: 1044
+  lensFocusSteps: 1290
+  lensZoomReversed: true
+  lensZoomMax: 1.88
+  lensHome: true
+  lensStopClear: 8
+  lensWaitStream: false
+  lensAutofocus: false
+  lensTrack: 8:872,158:659,308:450,443:313,593:208,750:133,900:92,1044:67
+  lensZoomOvershoot: 40
 ```
 
 Focus-value support on other SoCs (Ingenic T31 has the metric) widens where the

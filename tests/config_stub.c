@@ -13,7 +13,7 @@
 
 static struct {
     char key[64];
-    char value[128];
+    char value[1100];
 } cfg[CFG_MAX];
 static int cfg_n;
 
@@ -40,7 +40,7 @@ void cfg_lines(const char *text) {
     while (text && *text) {
         const char *end = strchr(text, '\n');
         size_t n = end ? (size_t)(end - text) : strlen(text);
-        char line[200];
+        char line[1200];
         snprintf(line, sizeof line, "%.*s", (int)n, text);
         char *eq = strchr(line, '=');
         if (eq) {

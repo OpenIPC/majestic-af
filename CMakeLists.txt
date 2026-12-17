@@ -180,11 +180,10 @@ if(NOT CMAKE_CROSSCOMPILING)
     # stepping thread, against a register model of the lens chip on a clock of
     # its own (tests/ms41908_fake.c).
     add_executable(ms41908_test
-        tests/ms41908_main.c tests/ms41908_test.c tests/ms41908_fake.c
+        tests/ms41908_main.c tests/ms41908_test.c tests/ms41908_fake.c tests/config_stub.c
         src/act_ms41908.c src/ms41908_calc.c src/settings.c)
     target_include_directories(ms41908_test PRIVATE include tests)
     target_compile_definitions(ms41908_test PRIVATE FILE_BASENAME="ms41908"
-        MS_CONF_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-ms41908.conf"
         MS_LENS_STATE="${CMAKE_CURRENT_BINARY_DIR}/test-ms41908.lens")
     target_link_libraries(ms41908_test PRIVATE pthread)
     add_test(NAME ms41908 COMMAND ms41908_test)
