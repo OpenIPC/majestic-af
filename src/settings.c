@@ -304,6 +304,27 @@ const Setting SET_HEAD_TILT_FRAME = INT("headTiltFrame", 0, 0, 2 * PTZ_STEPS_MAX
     "Head steps per frame down", "gpiostep head: the tilt steps that turn the picture by its "
     "whole height. 0: not known.");
 
+// The head's travel in degrees and the lens's field of view: from them, the steps
+// that turn the picture by its own width or height at the zoom it is at (fov.h).
+#define NUMBER(k, d, lo, hi, u, t, h)                                                       \
+    {.key = (k), .type = SETTING_NUMBER, .def = (d), .min = (lo), .max = (hi), .unit = (u),  \
+     .title = (t), .help = (h)}
+
+const Setting SET_HEAD_PAN_DEGREES = NUMBER("headPanDegrees", 0, 0, 360, "deg",
+    "Head pan travel in degrees", "The angle the head pans through from one stop to the "
+    "other. With the field of view, it says how far to turn to centre a point of the "
+    "picture. 0: not known.");
+
+const Setting SET_HEAD_TILT_DEGREES = NUMBER("headTiltDegrees", 0, 0, 360, "deg",
+    "Head tilt travel in degrees", "The angle the head tilts through from one stop to the "
+    "other. 0: not known.");
+
+const Setting SET_LENS_FOV_H = NUMBER("lensFovH", 0, 0, 180, "deg", "Field of view across",
+    "The picture's horizontal field of view at the widest zoom. 0: not known.");
+
+const Setting SET_LENS_FOV_V = NUMBER("lensFovV", 0, 0, 180, "deg", "Field of view down",
+    "The picture's vertical field of view at the widest zoom. 0: not known.");
+
 const Setting SET_HEAD_DEVICE = STRING("headDevice", "/dev/i2c-2", NULL, "Head I2C bus",
     "ms32006 head: the I2C character device the chip is on.");
 
@@ -391,6 +412,10 @@ const Setting *const settings_all[] = {
     &SET_HEAD_TILT_CALIBRATE_SPEED,
     &SET_HEAD_PAN_FRAME,
     &SET_HEAD_TILT_FRAME,
+    &SET_HEAD_PAN_DEGREES,
+    &SET_HEAD_TILT_DEGREES,
+    &SET_LENS_FOV_H,
+    &SET_LENS_FOV_V,
     &SET_HEAD_DEVICE,
     &SET_HEAD_ADDRESS,
     &SET_HEAD_PAN_START_SPEED,

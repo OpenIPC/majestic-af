@@ -11,6 +11,7 @@
 #include <majestic/log.h>
 
 #include "actuator.h"
+#include "fov.h"
 #include "settings.h"
 
 // Auto-stop window when the caller names none, and the bounds a caller may ask
@@ -1248,6 +1249,36 @@ long motion_idle_ms(void) {
     return r;
 }
 
+// The steps that turn the head by one frame of the picture, as the board
+// measured them (Actuator.frame_steps).
+static bool motion_frame_measured(const Actuator *pt, int *w, int *h) {
+    return pt->frame_steps && pt->frame_steps(w, h);
+}
+
+// The same, worked out where the board measured none: the head's travel in steps
+// and in degrees, and the lens's field of view at the zoom it is at now, so the
+// line says the frame at the zoom the lens is at when it is asked for.
+// Both axes or neither: a frame of one is no frame. And only one whose half fits
+// a counted move, since a point at the picture's edge is half a frame away.
+static bool motion_frame_from_fov(const Actuator *pt, int *w, int *h) {
+    int pan = 0, tilt = 0;
+    if (!pt->travel) {
+        return false;
+    }
+    pt->travel(&pan, &tilt);
+    float mag = af_zoom_mag();   // a leaf lock; -1 for a lens that reports none
+    int fw = fov_steps(pan, setting_number(&SET_HEAD_PAN_DEGREES),
+                       fov_at(setting_number(&SET_LENS_FOV_H), mag));
+    int fh = fov_steps(tilt, setting_number(&SET_HEAD_TILT_DEGREES),
+                       fov_at(setting_number(&SET_LENS_FOV_V), mag));
+    if (fw <= 0 || fh <= 0 || fw > 2 * PTZ_STEPS_MAX || fh > 2 * PTZ_STEPS_MAX) {
+        return false;
+    }
+    *w = fw;
+    *h = fh;
+    return true;
+}
+
 // The Pelco family is the serial one by name (it reports its line once open);
 // any other actuator that offers line() is on a tty too (VISCA).
 static bool is_serial(const Actuator *x) {
@@ -1337,7 +1368,8 @@ const char *motion_describe(char *buf, size_t n) {
                  pt && pt->move_steps ? " steps=1" : "");
     }
     int fw = 0, fh = 0;
-    if (pt && pt->move_steps && pt->frame_steps && pt->frame_steps(&fw, &fh)) {
+    if (pt && pt->move_steps && (motion_frame_measured(pt, &fw, &fh) ||
+                                 motion_frame_from_fov(pt, &fw, &fh))) {
         size_t used_ = strlen(buf);
         snprintf(buf + used_, n > used_ ? n - used_ : 0, " frame=%dx%d", fw, fh);
     }

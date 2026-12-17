@@ -489,6 +489,13 @@ static bool gs_frame_steps(int *w, int *h) {
     return *w > 0 && *h > 0;
 }
 
+static void gs_travel(int *pan, int *tilt) {
+    pthread_mutex_lock(&s_mu);
+    *pan = s_cfg.travel[GS_PAN];
+    *tilt = s_cfg.travel[GS_TILT];
+    pthread_mutex_unlock(&s_mu);
+}
+
 // Known on an axis that has a travel and has been homed (or kept its position
 // from earlier this boot), and never mid-seek: until the seek ends, the count
 // it would be measured by is not one. While the head turns it is the count at
@@ -526,6 +533,7 @@ const Actuator act_gpiostep = {
     .emit = gs_emit,
     .move_steps = gs_move_steps,
     .frame_steps = gs_frame_steps,
+    .travel = gs_travel,
     .position = gs_position,
     .step_ms = gs_step_ms,
     .has = gs_has,

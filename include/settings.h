@@ -43,6 +43,8 @@ extern const Setting SET_HEAD_PAN_TRAVEL, SET_HEAD_TILT_TRAVEL, SET_HEAD_PAN_LEF
 extern const Setting SET_HEAD_PAN_SPEED, SET_HEAD_TILT_SPEED, SET_HEAD_CALIBRATE;
 extern const Setting SET_HEAD_PAN_CALIBRATE_SPEED, SET_HEAD_TILT_CALIBRATE_SPEED;
 extern const Setting SET_HEAD_PAN_FRAME, SET_HEAD_TILT_FRAME;
+// the frame worked out from the travel in degrees and the field of view (fov.h)
+extern const Setting SET_HEAD_PAN_DEGREES, SET_HEAD_TILT_DEGREES, SET_LENS_FOV_H, SET_LENS_FOV_V;
 // the ms32006 head alone
 extern const Setting SET_HEAD_DEVICE, SET_HEAD_ADDRESS;
 extern const Setting SET_HEAD_PAN_START_SPEED, SET_HEAD_TILT_START_SPEED, SET_HEAD_RAMP_STEPS;

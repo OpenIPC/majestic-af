@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "actuator.h"
+#include "fov.h"
 #include "motion.h"
 #include <majestic/af.h>
 #include <majestic/af_plugin_abi.h>
@@ -187,7 +188,8 @@ const Actuator *actuator_select_head(const char *name, const Actuator *lens,
 
 // ---- the engine and the core, stubbed ------------------------------------
 
-float af_zoom_mag(void) { return 0.0f; }
+static float t_mag = 0.0f;   /* the lens's magnification; 0: none known */
+float af_zoom_mag(void) { return t_mag; }
 void af_reader_ensure(void) {}
 static int preempts = 0, manual_focuses = 0;
 void af_preempt(void) { preempts++; }
@@ -201,8 +203,14 @@ static volatile int book_ticks = 0;   /* watchdog ticks that offered a booked pa
 bool af_book_tick(long now) { (void)now; book_ticks++; return false; }
 bool af_alive(void) { return false; }
 static const char *port_name = "fake";
+/* The travel in degrees and the field of view; NULL: not in majestic.yaml. */
+static const char *cfg_pan_deg, *cfg_tilt_deg, *cfg_fov_h, *cfg_fov_v;
 const char *config_get_string(const char *path, const char *param) {
     (void)path;
+    if (param && !strcmp(param, "headPanDegrees")) return cfg_pan_deg;
+    if (param && !strcmp(param, "headTiltDegrees")) return cfg_tilt_deg;
+    if (param && !strcmp(param, "lensFovH")) return cfg_fov_h;
+    if (param && !strcmp(param, "lensFovV")) return cfg_fov_v;
     return param && !strcmp(param, "port") ? port_name : "fake";
 }
 static int cfg_preset_max = 32, cfg_preset_ms = 300;   /* a short travel, for the tests */
@@ -646,6 +654,47 @@ TEST the_frame_is_offered_only_where_it_is_known(void) {
     fake.frame_steps = NULL;
     ASSERT_EQ(NULL, strstr(motion_describe(caps, sizeof caps), " frame="));
     fake.move_steps = NULL;
+    stop();
+    PASS();
+}
+
+static void fake_travel(int *pan, int *tilt) {
+    *pan = 7200;
+    *tilt = 1240;
+}
+
+// Where the board measured no frame, it is worked out from the head's travel in
+// steps and degrees and the lens's field of view at the zoom it is at now, so it
+// narrows as the lens zooms in. Both axes or none, and a frame whose half does
+// not fit one counted move is none.
+TEST the_frame_follows_the_zoom(void) {
+    char caps[PTZ_CAPS_MAX], want[48];
+    start(true);
+    fake.move_steps = fake_move_steps;
+    fake.frame_steps = NULL;
+    fake.travel = fake_travel;
+    ASSERT_EQ(NULL, strstr(motion_describe(caps, sizeof caps), " frame="));   // nothing known
+    cfg_pan_deg = "360";
+    cfg_tilt_deg = "90";
+    cfg_fov_h = "100";
+    ASSERT_EQ(NULL, strstr(motion_describe(caps, sizeof caps), " frame="));   // no lensFovV
+    cfg_fov_v = "60";
+    t_mag = 0.0f;   // a lens that reports no magnification: the widest
+    ASSERT(strstr(motion_describe(caps, sizeof caps), " steps=1 frame=2000x827"));
+    t_mag = 2.0f;
+    snprintf(want, sizeof want, " frame=%dx%d", fov_steps(7200, 360, fov_at(100, 2)),
+             fov_steps(1240, 90, fov_at(60, 2)));
+    ASSERT(strstr(motion_describe(caps, sizeof caps), want));
+    ASSERT(strstr(want, " frame=1232x444"));
+    t_mag = 0.0f;
+    cfg_fov_h = "110";   // 2200 steps: half of it is more than one count
+    ASSERT_EQ(NULL, strstr(motion_describe(caps, sizeof caps), " frame="));
+    fake.frame_steps = fake_frame;   // what the board measured comes first
+    ASSERT(strstr(motion_describe(caps, sizeof caps), " frame=134x62"));
+    fake.frame_steps = NULL;
+    fake.travel = NULL;
+    fake.move_steps = NULL;
+    cfg_pan_deg = cfg_tilt_deg = cfg_fov_h = cfg_fov_v = NULL;
     stop();
     PASS();
 }
@@ -1346,6 +1395,7 @@ SUITE(motion_report_suite) {
     RUN_TEST(two_counts_together_get_the_time_of_both);
     RUN_TEST(a_count_replacing_one_on_its_axis_has_its_own_deadline);
     RUN_TEST(the_frame_is_offered_only_where_it_is_known);
+    RUN_TEST(the_frame_follows_the_zoom);
     RUN_TEST(the_position_is_offered_where_the_motor_can_say);
     RUN_TEST(a_step_deadline_follows_the_actuators_step_time);
     RUN_TEST(no_head_no_head_token);

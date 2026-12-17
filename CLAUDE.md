@@ -42,6 +42,9 @@ the copy in majestic in the same breath.
 
 ## Layout
 
+- `src/fov.c` + `include/fov.h` — the head steps that turn the picture by its own
+  width or height, from the travel in degrees and the field of view at the current
+  zoom; motion.c offers it as ` frame=` where the board measured none.
 - `src/settings.c` + `include/settings.h` — the plugin's own ptz keys of majestic.yaml,
   one table that `src/schema.c` declares to the core and the plugin reads back.
 - `src/plugin.c` — the thin adapter from the two-token command ABI to the engine.
