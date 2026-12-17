@@ -149,7 +149,7 @@ TEST lens_defaults_are_the_backends_constants(void) {
     ASSERT(schema_write(buf, sizeof buf, actuator_choice, actuator_head_choice));
     ASSERT(strstr(buf, "\"lensZoomSteps\":{\"type\":\"integer\",\"default\":2610,") != NULL);
     ASSERT(strstr(buf, "\"lensFocusSteps\":{\"type\":\"integer\",\"default\":1280,") != NULL);
-    ASSERT(strstr(buf, "\"lensZoomMax\":{\"type\":\"integer\",\"default\":16,") != NULL);
+    ASSERT(strstr(buf, "\"lensZoomMax\":{\"type\":\"number\",\"default\":16,") != NULL);
     PASS();
 }
 
@@ -360,6 +360,28 @@ TEST a_value_out_of_range_is_said_once(void) {
     PASS();
 }
 
+// A number may have a fraction; one out of range or not a number at all is the
+// default, and the log says so. One majestic.yaml does not hold is the default.
+TEST a_number_may_have_a_fraction(void) {
+    cfg_key = "lensZoomMax";
+    cfg_str = "2.9";
+    ASSERT_IN_RANGE(2.9f, setting_number(&SET_LENS_ZOOM_MAX), 0.0001f);
+    cfg_str = "20";
+    ASSERT_IN_RANGE(20.0f, setting_number(&SET_LENS_ZOOM_MAX), 0.0001f);
+    logs = 0;
+    cfg_str = "70";
+    ASSERT_IN_RANGE(16.0f, setting_number(&SET_LENS_ZOOM_MAX), 0.0001f);
+    cfg_str = "x4";
+    ASSERT_IN_RANGE(16.0f, setting_number(&SET_LENS_ZOOM_MAX), 0.0001f);
+    ASSERT_EQ(2, logs);
+    ASSERT(strstr(last_log, "ptz.lensZoomMax=x4 is not a number in 2..60") != NULL);
+    cfg_str = NULL;
+    ASSERT_IN_RANGE(16.0f, setting_number(&SET_LENS_ZOOM_MAX), 0.0001f);
+    ASSERT_EQ(2, logs);
+    cfg_key = NULL;
+    PASS();
+}
+
 SUITE(schema_suite) {
     RUN_TEST(the_real_list_fits_and_names_every_driver);
     RUN_TEST(lists_every_choice_with_its_title);
@@ -372,6 +394,7 @@ SUITE(schema_suite) {
     RUN_TEST(a_missing_or_empty_string_reads_as_the_default);
     RUN_TEST(the_readers_ask_for_the_declared_key);
     RUN_TEST(a_value_out_of_range_is_said_once);
+    RUN_TEST(a_number_may_have_a_fraction);
     RUN_TEST(no_head_unless_one_is_named);
     RUN_TEST(a_pelco_d_head_beside_an_spi_lens);
     RUN_TEST(a_kmotor_head_beside_a_lens);

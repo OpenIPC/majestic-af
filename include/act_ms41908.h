@@ -150,13 +150,9 @@ int ms_zoom_pos_for_mag(float mag);
 
 // ---- the board ---------------------------------------------------------------
 //
-// Where the chip sits and how the lens is wired to it, read from MS_CONF_PATH. A
-// board that ships no file is the Hi3516A board the backend was written for, and
-// gets exactly what it always got. A figure the file leaves out comes from the
-// ptz.lens* settings, and failing those from the default lens.
-#ifndef MS_CONF_PATH
-#define MS_CONF_PATH "/etc/ms41908.conf"
-#endif
+// Where the chip sits and how the lens is wired to it, from the ptz.lens* keys of
+// majestic.yaml. A board that sets none is the Hi3516A board the backend was
+// written for, and gets exactly what it always got.
 
 enum { MS_ZOOM = 0, MS_FOCUS = 1, MS_AXES = 2 };
 
@@ -164,8 +160,6 @@ enum { MS_ZOOM = 0, MS_FOCUS = 1, MS_AXES = 2 };
 #define MS_PSUM_MAX 255
 // The points a tracking table may have.
 #define MS_TRACK_MAX 32
-// The longest line the board file may have, its newline not counted.
-#define MS_LINE_MAX 1022
 
 typedef struct MsBoard {
     char spidev[64];
@@ -180,13 +174,6 @@ typedef struct MsBoard {
     // direction bit is inverted (set moves the axis toward its home stop).
     int units[MS_AXES];
     bool reverse[MS_AXES];
-    // Lens figures, -1 (0 for zoom_mag) where the file says nothing.
-    int travel[MS_AXES];
-    int zoom_home_wide;
-    int focus_home_far;
-    float zoom_mag;
-    int swap;
-    int home;
     // How close a move may take an axis to its home stop (MS_STOP_CLEAR).
     int stop_clear;
     // Hold every move until the focus statistic reads, for a chip whose steps
@@ -207,10 +194,14 @@ typedef struct MsBoard {
 } MsBoard;
 
 void ms_board_defaults(MsBoard *b);
-// Apply one `key=value` line. Blank lines and `#` comments change nothing.
-// Returns false for anything else that cannot be applied, leaving the board as
-// it was.
-bool ms_board_line(MsBoard *b, const char *line);
+// The board from majestic.yaml: the defaults, then the ptz.lens* keys
+// (settings.c). A value out of range is the default and the log says so; a
+// tracking table that does not parse is no table. In act_ms41908.c.
+void ms_board_read(MsBoard *b);
+
+// Set the tracking table from "zoom:focus,zoom:focus,...", zoom strictly
+// ascending. False, leaving the table as it was, for anything else.
+bool ms_board_track(MsBoard *b, const char *s);
 
 // The steps of one burst on an axis of `units` PSUM units per step: at most
 // MS_STEP_BURST, and no more than the PSUM field holds.

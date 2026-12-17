@@ -62,7 +62,7 @@ the copy in majestic in the same breath.
   continuous drive so af2's timed model is unchanged, and magnification derived
   from the dead-reckoned zoom position. Ported from OpenIPC/motors `ms41908-lens`.
 - `src/ms41908_calc.c` — that backend's pure logic (verb→axis, soft-limit clamp,
-  zoom→magnification curve, the board file `/etc/ms41908.conf`, the zoom→focus
+  zoom→magnification curve, the zoom→focus
   tracking table), split out so `tests/actuator_test.c` and `tests/ms41908_test.c`
   pin it with no hardware, the way proto_test pins the frames. The bus sits behind
   `MsIo`, so `tests/ms41908_test.c` also runs the backend, thread and all, on a
@@ -198,8 +198,8 @@ vtable is the seam: motion.c keeps the arbitration and reaches the wire only thr
   dead-reckons and pushes it through `af_zoom_report()`; `fd()` returns -1, which is
   what keeps the UART reader and wake-retry off. `has()` carries only
   stop/near/far/tele/wide (no pan/tilt, no ICR). The motor only steps while the ISP
-  is producing VD, so majestic must be streaming for motion. A board with a file
-  (`/etc/ms41908.conf`) can say otherwise, and can put the chip on any spidev with
+  is producing VD, so majestic must be streaming for motion. A board's `ptz.lens*`
+  keys can say otherwise, and can put the chip on any spidev with
   VD_FZ on a sysfs GPIO, give each motor its gear ratio and wiring, and carry a
   zoom→focus tracking table. The soft travel limits
   are the exact libxmaf values; the zoom→magnification and parfocal curves are
@@ -240,9 +240,8 @@ new backend is reachable only by editing majestic.yaml.
 
 **`majestic.yaml` is the only configuration file.** A setting, a board's figure
 included, is a ptz key there -- never a file of the plugin's own under `/etc`. The
-board file the MS41908 backend still reads (`/etc/ms41908.conf`) is being moved into
-`settings.c`; add nothing to it. The heads (gpiostep, ms32006) share the `head*` keys
-wherever a figure means the same on both.
+heads (gpiostep, ms32006) share the `head*` keys wherever a figure means the same on
+both; the MS41908 lens has the `lens*` keys.
 
 Not every key this plugin reads is one it declares. The wire settings (`enabled`,
 `actuator`, `port`, `baud`, `address`, `pulse`, `focusMode`) are majestic's: it

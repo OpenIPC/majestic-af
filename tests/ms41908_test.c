@@ -1,8 +1,9 @@
-// The MS41908 backend's board file, pinned. The first suite is pure logic: the
-// board parser, the burst size per gear ratio, the tracking curve and the verb
-// mapping of a lens whose focus homes far. The second runs the backend itself,
-// stepping thread and all, against the register model in tests/ms41908_fake.c:
-// the register bytes of the board with no file, and a board on a sysfs strobe
+// The MS41908 backend's board settings, pinned. The first suite is pure logic: the
+// tracking table parser, the burst size per gear ratio, the tracking curve and the verb
+// mapping of a lens whose focus homes far. The second reads the board's settings
+// and runs the backend itself, stepping thread and all, against the register
+// model in tests/ms41908_fake.c:
+// the register bytes of the board that sets nothing, and a board on a sysfs strobe
 // with its own gear ratios, an inverted zoom motor, homing, the soft stops and
 // zoom-to-focus tracking.
 
@@ -16,6 +17,7 @@
 #include <unistd.h>
 
 #include "act_ms41908.h"
+#include "config_stub.h"
 #include "actuator.h"
 #include "ms41908_fake.h"
 #include <majestic/af_plugin_abi.h>
@@ -54,32 +56,6 @@ bool sdk_get_focus_value(unsigned *fv) {
     return t_fv_reads;
 }
 
-// The ptz.lens* settings the WebUI shows. majestic holds one nobody set at its
-// schema default, so that is what an unset one reads.
-static int t_lens_zoom_steps = MS_ZOOM_MAX, t_lens_focus_steps = MS_FOCUS_MAX;
-static int t_lens_zoom_max = (int)MS_MAG_MAX;
-static bool t_lens_home;
-
-int config_get_int(const char *path, const char *key) {
-    (void)path;
-    if (!strcmp(key, "lensZoomSteps")) return t_lens_zoom_steps;
-    if (!strcmp(key, "lensFocusSteps")) return t_lens_focus_steps;
-    if (!strcmp(key, "lensZoomMax")) return t_lens_zoom_max;
-    return 0;
-}
-
-bool config_get_boolean(const char *path, const char *key) {
-    (void)path;
-    return !strcmp(key, "lensHome") && t_lens_home;
-}
-
-const char *config_get_string(const char *path, const char *key) {
-    (void)path;
-    if (!strcmp(key, "lensHome")) return t_lens_home ? "true" : "false";
-    if (!strcmp(key, "lensZoomReversed") || !strcmp(key, "lensSwap")) return "false";
-    return "";
-}
-
 void log_log(enum LogType level, const char *file, int line, const char *func,
              const char *fmt, ...) {
     (void)level, (void)file, (void)line, (void)func;
@@ -92,6 +68,12 @@ void log_log(enum LogType level, const char *file, int line, const char *func,
         va_end(ap);
         strcat(logbuf, "\n");
     }
+    pthread_mutex_unlock(&t_mu);
+}
+
+static void log_clear(void) {
+    pthread_mutex_lock(&t_mu);
+    logbuf[0] = 0;
     pthread_mutex_unlock(&t_mu);
 }
 
@@ -123,85 +105,84 @@ static void stop_lens(void) { ACT.emit(PTZ_STOP, 0); }
 
 // ---- the calculation unit -------------------------------------------------
 
-// The board the backend was written for: what a camera with no file gets.
-TEST no_file_is_the_hisilicon_board(void) {
+// The board the backend was written for: what a camera that sets nothing gets.
+TEST no_settings_are_the_hisilicon_board(void) {
     MsBoard b;
-    ms_board_defaults(&b);
+    cfg_clear();
+    ms_board_read(&b);
     ASSERT_STR_EQ("/dev/spidev1.0", b.spidev);
     ASSERT(b.hisilicon);
-    ASSERT_EQ(0, b.spi_mode);
+    ASSERT_EQ(-1, b.strobe_gpio);
     ASSERT_EQ(5000000, b.spi_hz);
     ASSERT_EQ(4, b.units[MS_ZOOM]);
     ASSERT_EQ(4, b.units[MS_FOCUS]);
     ASSERT_FALSE(b.reverse[MS_ZOOM]);
-    ASSERT_FALSE(b.reverse[MS_FOCUS]);
-    ASSERT_EQ(-1, b.travel[MS_ZOOM]);
-    ASSERT_EQ(-1, b.home);
-    ASSERT_EQ(-1, b.swap);
     ASSERT_EQ(MS_STOP_CLEAR, b.stop_clear);
     ASSERT(b.wait_stream);
     ASSERT(b.autofocus);
+    ASSERT_EQ(0, b.zoom_out_overshoot);
     ASSERT_EQ(0, b.track_n);
     PASS();
 }
 
-TEST board_lines(void) {
+// A board's ptz.lens* keys in majestic.yaml.
+TEST board_settings(void) {
     MsBoard b;
-    ms_board_defaults(&b);
-    ASSERT(ms_board_line(&b, "# a comment"));
-    ASSERT(ms_board_line(&b, "   "));
-    ASSERT(ms_board_line(&b, "spidev = /dev/spidev2.1"));
+    cfg_lines("lensSpidev=/dev/spidev2.1\nlensHisilicon=false\nlensStrobeGpio=227\n"
+              "lensSpiMode=3\nlensSpiHz=4000000\nlensZoomUnits=16\nlensFocusUnits=20\n"
+              "lensZoomInverted=true\nlensWaitStream=false\nlensAutofocus=false\n"
+              "lensZoomOvershoot=40\nlensStopClear=8\n"
+              "lensTrack= 0:300, 522:500 ,1044:900\n");
+    ms_board_read(&b);
     ASSERT_STR_EQ("/dev/spidev2.1", b.spidev);
-    ASSERT(ms_board_line(&b, "hisilicon=0"));
     ASSERT_FALSE(b.hisilicon);
-    ASSERT(ms_board_line(&b, "strobe_gpio=227"));
     ASSERT_EQ(227, b.strobe_gpio);
-    ASSERT(ms_board_line(&b, "spi_mode=3"));
-    ASSERT(ms_board_line(&b, "spi_hz=4000000"));
-    ASSERT(ms_board_line(&b, "zoom_units=16"));
-    ASSERT(ms_board_line(&b, "focus_units=20"));
+    ASSERT_EQ(3, b.spi_mode);
+    ASSERT_EQ(4000000, b.spi_hz);
     ASSERT_EQ(16, b.units[MS_ZOOM]);
     ASSERT_EQ(20, b.units[MS_FOCUS]);
-    ASSERT(ms_board_line(&b, "zoom_reverse=1"));
     ASSERT(b.reverse[MS_ZOOM]);
-    ASSERT(ms_board_line(&b, "zoom_travel=1044"));
-    ASSERT(ms_board_line(&b, "focus_travel=1550"));
-    ASSERT_EQ(1550, b.travel[MS_FOCUS]);
-    ASSERT(ms_board_line(&b, "zoom_home=wide"));
-    ASSERT_EQ(1, b.zoom_home_wide);
-    ASSERT(ms_board_line(&b, "focus_home=far"));
-    ASSERT_EQ(1, b.focus_home_far);
-    ASSERT(ms_board_line(&b, "zoom_mag=2.9"));
-    ASSERT_IN_RANGE(2.9f, b.zoom_mag, 0.001f);
-    ASSERT(ms_board_line(&b, "home=1"));
-    ASSERT_EQ(1, b.home);
-    ASSERT(ms_board_line(&b, "wait_stream=0"));
+    ASSERT_FALSE(b.reverse[MS_FOCUS]);
     ASSERT_FALSE(b.wait_stream);
-    ASSERT(ms_board_line(&b, "autofocus=0"));
     ASSERT_FALSE(b.autofocus);
-    ASSERT_EQ(0, b.zoom_out_overshoot);
-    ASSERT(ms_board_line(&b, "zoom_out_overshoot=40"));
     ASSERT_EQ(40, b.zoom_out_overshoot);
-    ASSERT(ms_board_line(&b, "track = 0:300, 522:500 ,1044:900"));
+    ASSERT_EQ(8, b.stop_clear);
     ASSERT_EQ(3, b.track_n);
     ASSERT_EQ(522, b.track_zoom[1]);
     ASSERT_EQ(900, b.track_focus[2]);
+    PASS();
+}
 
-    // Each refused line leaves the board as it was.
+// A value out of range is the default, a spidev that is not a path and a table
+// that does not parse are the default too, and the log says which.
+TEST board_settings_out_of_range_are_the_defaults(void) {
+    MsBoard b;
+    cfg_lines("lensZoomUnits=0\nlensSpiMode=4\nlensSpidev=spidev1.0\n"
+              "lensTrack=0:300,0:400\n");
+    log_clear();
+    ms_board_read(&b);
+    ASSERT_EQ(4, b.units[MS_ZOOM]);
+    ASSERT_EQ(0, b.spi_mode);
+    ASSERT_STR_EQ("/dev/spidev1.0", b.spidev);
+    ASSERT_EQ(0, b.track_n);
+    ASSERT(logged("ptz.lensZoomUnits=0 is outside 1..255"));
+    ASSERT(logged("ptz.lensSpiMode=4 is outside 0..3"));
+    ASSERT(logged("ptz.lensSpidev='spidev1.0'"));
+    ASSERT(logged("ptz.lensTrack='0:300,0:400'"));
+    PASS();
+}
+
+// A tracking table, as the board gives it.
+TEST tracking_tables(void) {
+    MsBoard b;
+    ms_board_defaults(&b);
+    ASSERT(ms_board_track(&b, "0:300,522:500,1044:900"));
     MsBoard keep = b;
-    ASSERT_FALSE(ms_board_line(&b, "zoom_units=0"));
-    ASSERT_FALSE(ms_board_line(&b, "zoom_units=256"));
-    ASSERT_FALSE(ms_board_line(&b, "zoom_travel=100"));
-    ASSERT_FALSE(ms_board_line(&b, "zoom_home=middle"));
-    ASSERT_FALSE(ms_board_line(&b, "zoom_mag=1"));
-    ASSERT_FALSE(ms_board_line(&b, "spidev=spidev1.0"));
-    ASSERT_FALSE(ms_board_line(&b, "spi_mode=4"));
-    ASSERT_FALSE(ms_board_line(&b, "track=0:300,0:400"));   // zoom must ascend
-    ASSERT_FALSE(ms_board_line(&b, "track=0:300;10:400"));
-    ASSERT_FALSE(ms_board_line(&b, "track="));
-    ASSERT_FALSE(ms_board_line(&b, "nonsense=1"));
-    ASSERT_FALSE(ms_board_line(&b, "no equals sign"));
-    ASSERT_MEM_EQ(&keep, &b, sizeof b);
+    ASSERT_FALSE(ms_board_track(&b, "0:300,0:400"));   // zoom must ascend
+    ASSERT_FALSE(ms_board_track(&b, "0:300;10:400"));
+    ASSERT_FALSE(ms_board_track(&b, ""));
+    ASSERT_FALSE(ms_board_track(&b, "300"));
+    ASSERT_MEM_EQ(&keep, &b, sizeof b);   // each refused one left it as it was
     PASS();
 }
 
@@ -219,7 +200,7 @@ TEST tracking_curve(void) {
     MsBoard b;
     ms_board_defaults(&b);
     ASSERT_EQ(-1, ms_track_focus(&b, 100));
-    ASSERT(ms_board_line(&b, "track=100:300,300:200,500:600"));
+    ASSERT(ms_board_track(&b, "100:300,300:200,500:600"));
     ASSERT_EQ(300, ms_track_focus(&b, 0));     // flat before the first point
     ASSERT_EQ(300, ms_track_focus(&b, 100));
     ASSERT_EQ(250, ms_track_focus(&b, 200));   // down the first segment
@@ -227,7 +208,7 @@ TEST tracking_curve(void) {
     ASSERT_EQ(400, ms_track_focus(&b, 400));   // up the second
     ASSERT_EQ(402, ms_track_focus(&b, 401));
     ASSERT_EQ(600, ms_track_focus(&b, 9000));  // flat past the last
-    ASSERT(ms_board_line(&b, "track=0:0,3:1"));
+    ASSERT(ms_board_track(&b, "0:0,3:1"));
     ASSERT_EQ(0, ms_track_focus(&b, 1));       // 0.33 rounds down
     ASSERT_EQ(1, ms_track_focus(&b, 2));       // 0.67 rounds up
     PASS();
@@ -252,8 +233,7 @@ TEST focus_homed_far_swaps_near_and_far(void) {
 }
 
 SUITE(ms41908_calc_suite) {
-    RUN_TEST(no_file_is_the_hisilicon_board);
-    RUN_TEST(board_lines);
+    RUN_TEST(tracking_tables);
     RUN_TEST(burst_steps_per_gear_ratio);
     RUN_TEST(tracking_curve);
     RUN_TEST(focus_homed_far_swaps_near_and_far);
@@ -264,51 +244,35 @@ SUITE(ms41908_calc_suite) {
 // A lens of 16 PSUM units per zoom step and 20 per focus step, the zoom motor
 // wired the other way round, a VD_FZ GPIO, no focus statistic, and a curve.
 static const char *BOARD =
-    "hisilicon=0\n"
-    "strobe_gpio=227\n"
-    "spi_mode=3\n"
-    "spi_hz=4000000\n"
-    "zoom_units=16\n"
-    "focus_units=20\n"
-    "zoom_reverse=1\n"
-    "zoom_travel=1044\n"
-    "focus_travel=1550\n"
-    "zoom_home=wide\n"
-    "zoom_mag=2.9\n"
-    "home=1\n"
-    "stop_clear=8\n"
-    "wait_stream=0\n"
-    "autofocus=0\n"
-    "track=0:300,522:500,1044:900\n";
+    "lensHisilicon=0\n"
+    "lensStrobeGpio=227\n"
+    "lensSpiMode=3\n"
+    "lensSpiHz=4000000\n"
+    "lensZoomUnits=16\n"
+    "lensFocusUnits=20\n"
+    "lensZoomInverted=1\n"
+    "lensZoomSteps=1044\n"
+    "lensFocusSteps=1550\n"
+    "lensZoomReversed=true\n"
+    "lensZoomMax=2.9\n"
+    "lensHome=1\n"
+    "lensStopClear=8\n"
+    "lensWaitStream=0\n"
+    "lensAutofocus=0\n"
+    "lensTrack=0:300,522:500,1044:900\n";
 
-// The board file, leaving the lens record alone.
-static void write_conf(const char *text) {
-    FILE *f = fopen(MS_CONF_PATH, "w");
-    fputs(text, f);
-    fclose(f);
-}
+// The board's ptz.lens* keys, leaving the lens record alone.
+static void write_conf(const char *text) { cfg_lines(text); }
 
+// The board's keys, and no lens record: NULL is a board that sets none.
 static void write_board(const char *text) {
     unlink(MS_LENS_STATE);
-    if (!text) {
-        unlink(MS_CONF_PATH);
-        return;
-    }
-    write_conf(text);
-}
-
-static void log_clear(void) {
-    pthread_mutex_lock(&t_mu);
-    logbuf[0] = 0;
-    pthread_mutex_unlock(&t_mu);
+    cfg_lines(text);
 }
 
 static void setup(void *arg) {
     (void)arg;
-    t_lens_zoom_steps = MS_ZOOM_MAX;
-    t_lens_focus_steps = MS_FOCUS_MAX;
-    t_lens_zoom_max = (int)MS_MAG_MAX;
-    t_lens_home = false;
+    cfg_clear();
     pthread_mutex_lock(&t_mu);
     t_zoom_starts = t_zoom_stops = 0;
     pthread_mutex_unlock(&t_mu);
@@ -536,7 +500,7 @@ TEST reopened_lens_stays_where_it_was(void) {
 TEST full_track_table_loads(void) {
     char text[2048];
     size_t at = (size_t)snprintf(text, sizeof text, "%s", BOARD);
-    at += (size_t)snprintf(text + at, sizeof text - at, "track=");
+    at += (size_t)snprintf(text + at, sizeof text - at, "lensTrack=");
     for (int i = 0; i < MS_TRACK_MAX; i++)
         at += (size_t)snprintf(text + at, sizeof text - at, "%s%d:%d", i ? ", " : "",
                                i * 33, 300 + i * 20);
@@ -590,11 +554,11 @@ static bool reopens_homing(const char *change) {
 }
 
 TEST rewired_lens_homes_again(void) {
-    ASSERT(reopens_homing("focus_units=10\n"));
-    ASSERT(reopens_homing("zoom_units=8\n"));
-    ASSERT(reopens_homing("zoom_reverse=0\n"));
-    ASSERT(reopens_homing("focus_reverse=1\n"));
-    ASSERT_FALSE(reopens_homing("zoom_home=tele\n"));
+    ASSERT(reopens_homing("lensFocusUnits=10\n"));
+    ASSERT(reopens_homing("lensZoomUnits=8\n"));
+    ASSERT(reopens_homing("lensZoomInverted=0\n"));
+    ASSERT(reopens_homing("lensFocusInverted=1\n"));
+    ASSERT_FALSE(reopens_homing("lensZoomReversed=false\n"));
     PASS();
 }
 
@@ -603,7 +567,7 @@ TEST rewired_lens_homes_again(void) {
 TEST focus_homed_by_a_pass_stays_put(void) {
     char text[1024];
     open_board();
-    snprintf(text, sizeof text, "%shome=0\n", BOARD);
+    snprintf(text, sizeof text, "%slensHome=0\n", BOARD);
     write_board(text);
     ASSERT(ACT.open());
     ASSERT(ACT.emit(PTZ_WIDE, 0));   // toward the zoom's home stop, until it is found
@@ -631,7 +595,7 @@ static void near_once_homed(void) {
 TEST held_focus_at_its_stop_is_not_tracked(void) {
     char text[1024];
     open_board();
-    snprintf(text, sizeof text, "%sstop_clear=100\n", BOARD);
+    snprintf(text, sizeof text, "%slensStopClear=100\n", BOARD);
     write_board(text);
     near_at = 0;
     fake_at_burst(1, near_once_homed);
@@ -679,7 +643,7 @@ static bool open_with_slack(int overshoot) {
     char text[1024];
     open_board();
     if (overshoot >= 0)
-        snprintf(text, sizeof text, "%szoom_out_overshoot=%d\n", BOARD, overshoot);
+        snprintf(text, sizeof text, "%slensZoomOvershoot=%d\n", BOARD, overshoot);
     else
         snprintf(text, sizeof text, "%s", BOARD);
     write_board(text);
@@ -709,7 +673,7 @@ static int zoom_bursts_since(int from) {
 TEST zoom_out_overshoot_takes_up_the_slack(void) {
     MsBoard b;
     ms_board_defaults(&b);
-    ASSERT(ms_board_line(&b, "track=0:300,522:500,1044:900"));
+    ASSERT(ms_board_track(&b, "0:300,522:500,1044:900"));
     for (int over = 0; over < 2; over++) {
         ASSERT(open_with_slack(over ? 40 : -1));
         zoom_for(PTZ_TELE, 20);
@@ -813,65 +777,6 @@ TEST no_bounce_at_the_wide_end(void) {
     PASS();
 }
 
-// The board file decides figures the WebUI still shows. Each one set away from
-// its default that it overrides with another value is said, with both values.
-TEST board_overrides_are_said(void) {
-    open_board();
-    t_lens_zoom_steps = 3000;
-    t_lens_focus_steps = 1550;   // what the file says too: nothing to tell
-    t_lens_zoom_max = 20;
-    ASSERT(ACT.open());
-    ASSERT(logged("sets zoom_travel=1044, so ptz.lensZoomSteps (3000) is not used"));
-    ASSERT_FALSE(logged("ptz.lensFocusSteps"));
-    ASSERT(logged("sets zoom_mag=2.90, so ptz.lensZoomMax (20) is not used"));
-    PASS();
-}
-
-// A setting at its default may be one nobody set, so the file overriding it is
-// not said: here every ptz.lens* reads as majestic presents an unset one.
-TEST settings_at_their_defaults_are_not_said(void) {
-    open_board();
-    ASSERT(ACT.open());
-    ASSERT(logged("homing the lens"));
-    ASSERT_FALSE(logged("is not used"));
-    PASS();
-}
-
-// ptz.lensHome set to true is said only against a file that says home=0.
-TEST a_set_boolean_is_said_against_the_file(void) {
-    for (int home = 0; home <= 1; home++) {
-        char text[1024];
-        open_board();
-        snprintf(text, sizeof text, "%shome=%d\n", BOARD, home);
-        write_board(text);
-        t_lens_home = true;
-        log_clear();
-        ASSERT(ACT.open());
-        ASSERT_EQ(home == 0, logged("sets home=0, so ptz.lensHome (true) is not used"));
-        ASSERT_EQ(home != 0, !logged("ptz.lensHome"));
-        ACT.close();
-    }
-    PASS();
-}
-
-// A line of MS_LINE_MAX characters is read; one character more is not.
-TEST the_longest_line(void) {
-    char text[2048];
-    for (int extra = 0; extra < 2; extra++) {
-        size_t at = (size_t)snprintf(text, sizeof text, "%s# ", BOARD);
-        for (int i = 2; i < MS_LINE_MAX + extra; i++) text[at++] = 'x';
-        snprintf(text + at, sizeof text - at, "\nzoom_units=8\n");
-        open_board();
-        write_board(text);
-        log_clear();
-        ASSERT(ACT.open());
-        ASSERT_EQ(extra != 0, logged("longer than 1022 characters"));
-        ASSERT_FALSE(logged("ignoring 'x"));   // never read as pieces
-        ACT.close();
-    }
-    PASS();
-}
-
 // On a lens whose zoom homes at tele, homing takes the zoom back by driving it wide,
 // which ends as a zoom-out does and is bounced like one. The zoom comes to rest at
 // its saved count approached from wide, where a tele approach to that count leaves
@@ -881,12 +786,12 @@ TEST homing_back_wide_is_bounced(void) {
     char text[1024];
     MsBoard b;
     ms_board_defaults(&b);
-    ASSERT(ms_board_line(&b, "track=0:300,522:500,1044:900"));
+    ASSERT(ms_board_track(&b, "0:300,522:500,1044:900"));
     MsLens l = MS_LENS_DEFAULT;
     l.zoom_max = 1044;
     l.mag_max = 2.9f;
     open_board();
-    snprintf(text, sizeof text, "%szoom_home=tele\nzoom_out_overshoot=40\n", BOARD);
+    snprintf(text, sizeof text, "%slensZoomReversed=false\nlensZoomOvershoot=40\n", BOARD);
     write_board(text);
     fake_backlash(0, SLACK);
     fake_place(0, 300 * 16);   // where the saved magnification says
@@ -926,6 +831,9 @@ TEST board_needs_its_bus(void) {
 }
 
 SUITE(ms41908_backend_suite) {
+    RUN_TEST(no_settings_are_the_hisilicon_board);
+    RUN_TEST(board_settings);
+    RUN_TEST(board_settings_out_of_range_are_the_defaults);
     SET_SETUP(setup, NULL);
     SET_TEARDOWN(teardown, NULL);
     RUN_TEST(no_file_writes_what_it_always_wrote);
@@ -945,9 +853,5 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(a_stop_during_the_bounce_ends_it);
     RUN_TEST(a_failed_burst_ends_the_bounce);
     RUN_TEST(no_bounce_at_the_wide_end);
-    RUN_TEST(board_overrides_are_said);
-    RUN_TEST(settings_at_their_defaults_are_not_said);
-    RUN_TEST(a_set_boolean_is_said_against_the_file);
-    RUN_TEST(the_longest_line);
     RUN_TEST(homing_back_wide_is_bounced);   // last: its saved magnification stays
 }
