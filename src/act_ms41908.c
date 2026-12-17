@@ -472,6 +472,11 @@ static bool strobe_open(int gpio) {
 // How long the burst being issued turns, for a timed focus step; 0 for the cadence. Only the
 // stepping thread reads or writes it.
 static long s_timed_rot_us = 0;
+// When the last timed burst has finished turning (s_io->now_us()), 0 when none is. It is
+// started and not waited for, and counted as started: a burst written before it is done --
+// an operator's move preempting the sweep, the rest pulse after it -- would cut it short and
+// lose steps from the count. Only the stepping thread reads or writes it.
+static long long s_timed_until_us = 0;
 
 // A failed fall counts as a failed pulse too: the line stays high, and the next
 // pulse then has no edge to start a burst with.
@@ -649,6 +654,11 @@ static int burst_cap(bool is_focus, int dir) {
 // pulse. A channel with no steps is written first, so a single-axis burst writes
 // the chip in the order libxmaf does. The done wait follows the longer burst.
 static bool move_burst(const int step[MS_AXES], const int dir[MS_AXES]) {
+    if (s_timed_until_us) {
+        long long left = s_timed_until_us - s_io->now_us();
+        if (left > 0) s_io->sleep_us((long)left);
+        s_timed_until_us = 0;
+    }
     const long rot_us = s_timed_rot_us > 0 ? s_timed_rot_us : MS_ROT_US;
     // A timed burst returns as soon as it is started: its caller waits for the next frame, which
     // is longer than the rotation. Sleeping the rotation out here overran the frame, because a
@@ -680,6 +690,7 @@ static bool move_burst(const int step[MS_AXES], const int dir[MS_AXES]) {
     if (s_io->done_clear) s_io->done_clear(ch);
     long long t0 = s_io->now_us();
     bool pulsed = s_io->strobe();
+    if (pulsed && s_timed_rot_us > 0) s_timed_until_us = t0 + rot_us;
     // The done wait is bounded by the cadence.
     if (pulsed && slot_us > 0 && s_io->done_wait && s_io->done_wait(ch, slot_us - 2000))
         oscin_note(lead_intct, lead_psum, (long)(s_io->now_us() - t0));
@@ -1345,6 +1356,7 @@ static bool ms_open(void) {
     }
     ms_lens_from_config();
     s_focus_dir = s_zoom_dir = 0;
+    s_timed_until_us = 0;
     s_focus_pos = s_zoom_pos = 0;
     s_focus_last_dir = 0;
     s_focus_run = s_zoom_run = 0;

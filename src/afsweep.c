@@ -43,9 +43,10 @@ static void go(S *s, int dir, long n) {
 }
 
 // Sweep toward dir, reading every frame, until the reading has peaked and come down to 0.85 of
-// the peak. Returns 1 with the peak position (x100, counted moving this way), 0 when this way leads
-// nowhere -- the readings fell from the start, or the travel ended with no peak -- and -1 when the
-// pass must end. per is the microsteps moved each frame and limit how far to go at most (0: to
+// the peak, or has risen to a travel stop and stayed there. Returns 1 with the peak position
+// (x100, counted moving this way), 2 when the readings fell from the start (the start was the best
+// of this way), 0 when this way leads nowhere -- the travel ended with no peak -- and -1 when the
+// pass must end, a frame's statistic not read included. per is the microsteps moved each frame and limit how far to go at most (0: to
 // the end of the travel). *narrow says the peak is too narrow for readings per apart to place.
 static int sweep(S *s, int dir, int per_frame, long limit, long *peak_x100, unsigned *peak, bool *narrow) {
     const long from = s->pos;
@@ -56,8 +57,10 @@ static int sweep(S *s, int dir, int per_frame, long limit, long *peak_x100, unsi
     unsigned low = 0;   // the lowest reading before the highest
     s->n = 0;
     for (;;) {
-        if (stop(s) || !s->io->wait_frame(s->io->ctx)) return -1;
-        unsigned v = s->io->fv(s->io->ctx);
+        unsigned v = 0;
+        // A frame whose statistic could not be read says nothing, and a pass that goes on
+        // without it would take its zero for a reading.
+        if (stop(s) || !s->io->wait_frame(s->io->ctx) || !s->io->fv(s->io->ctx, &v)) return -1;
         s->p->out_frames++;
         if (s->p->trace) s->p->trace(s->p->trace_ctx, s->pos, v);
         s->rec[s->n].pos = s->pos;
@@ -80,16 +83,24 @@ static int sweep(S *s, int dir, int per_frame, long limit, long *peak_x100, unsi
             (unsigned long long)v * 100 < (unsigned long long)top * (imax > lag ? 85 : 90))
             fell = s->n;
         if (fell && (rose || s->n - fell >= past)) {
-            if (imax <= lag) return 0;
+            if (imax <= lag) return 2;   // the start was the best of it
             break;
         }
         if (ended && s->n - ended > lag + 1) {
             unsigned least = s->rec[0].fv;
             for (int i = 1; i < s->n; i++)
                 if (s->rec[i].fv < least) least = s->rec[i].fv;
-            if (imax > lag && imax < s->n - 2 && (unsigned long long)top * 10 > (unsigned long long)least * 13 &&
-                (unsigned long long)v * 10 < (unsigned long long)top * 9)
+            const bool risen = (unsigned long long)top * 10 > (unsigned long long)least * 13;
+            if (risen && imax > lag && imax < s->n - 2 && (unsigned long long)v * 10 < (unsigned long long)top * 9)
                 break;
+            // Still at the top with the lens standing at the stop: best focus is the stop, or past
+            // it where the lens cannot go. The lens is there now, so no lag to take off.
+            if (risen && real && (unsigned long long)v * 10 >= (unsigned long long)top * 9) {
+                *peak_x100 = s->pos * 100;
+                *peak = top;
+                *narrow = false;
+                return 1;
+            }
             return 0;
         }
         if (s->n >= REC_MAX) return -1;
@@ -141,7 +152,9 @@ bool afsweep_run(const AfSweepIO *io, AfSweepParams *p) {
     unsigned peak = 0;
     bool narrow = false;
     int r = sweep(&s, dir, p->per_frame, 0, &peak_x100, &peak, &narrow);
-    if (r == 0) {
+    // Set off toward a stop the lens already stands at: nothing moved.
+    const bool stood = r == 0 && s.pos == 0;
+    if (r == 0 || r == 2) {
         dir = -dir;
         // The next readings still show the lens on its way out.
         for (int i = 0; i < (p->lag_x100 + 99) / 100 && !stop(&s); i++) {
@@ -149,6 +162,16 @@ bool afsweep_run(const AfSweepIO *io, AfSweepParams *p) {
             p->out_frames++;
         }
         r = sweep(&s, dir, p->per_frame, 0, &peak_x100, &peak, &narrow);
+        if (r == 2 && stood) {
+            // Nothing past the stop, and only worse away from it: best focus is the stop the
+            // pass started at.
+            peak_x100 = 0;
+            peak = s.rec[0].fv;
+            narrow = false;
+            dir = -dir;   // counted arriving at the stop, as the first sweep set off
+            r = 1;
+        }
+        if (r == 2) r = 0;
         p->out_swept = r == 0;
     }
     if (r == 1) {
@@ -175,8 +198,9 @@ bool afsweep_run(const AfSweepIO *io, AfSweepParams *p) {
         unsigned long sum = 0;
         int i = 0;
         for (; i < SETTLE_FRAMES && !stop(&s); i++) {
-            if (!io->wait_frame(io->ctx)) break;
-            unsigned v = io->fv(io->ctx);
+            unsigned v = 0;
+            // A landing no reading confirms is not a found peak.
+            if (!io->wait_frame(io->ctx) || !io->fv(io->ctx, &v)) break;
             p->out_frames++;
             if (i >= SETTLE_FRAMES - 2) sum += v;
         }

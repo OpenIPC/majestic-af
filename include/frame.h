@@ -14,5 +14,5 @@ bool frame_wait(void);
 long frame_period_us(void);
 // The focus statistic of the last finished frame: the sum of the zone grid's filter banks over
 // the middle half of the grid each way, the window sdk_get_focus_value() reduces, with more of
-// its low bits. 0 when it cannot be read.
-unsigned frame_fv(void);
+// its low bits. False, and 0 in *v, when it cannot be read.
+bool frame_fv(unsigned *v);

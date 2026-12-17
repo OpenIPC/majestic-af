@@ -901,7 +901,7 @@ static unsigned af_io_fv(void *ctx) {
 // ptz.lensSweepStepHz, the rate the focus motor keeps count at (Reolink E340: 75 %, 400).
 static long af_sweep_rot_us;
 static bool af_io_wait_frame(void *ctx) { (void)ctx; return frame_wait(); }
-static unsigned af_io_frame_fv(void *ctx) { (void)ctx; return frame_fv(); }
+static bool af_io_frame_fv(void *ctx, unsigned *v) { (void)ctx; return frame_fv(v); }
 static int af_io_step_timed(void *ctx, int dir, int n) {
     (void)ctx;
     int moved = motion_focus_step_timed(dir, n, af_sweep_rot_us);
@@ -1400,11 +1400,12 @@ static void af_run_one_pass(bool settle) {
             // the zone grid, which reads 256 times sdk_get_focus_value over the same window on
             // the Novatek cores that have a frame clock, as GET /api/v1/isp/af-zones.json shows.
             const unsigned min_peak = 4 << 8;
-            unsigned start_fv = frame_fv();
+            unsigned start_fv = 0;
+            frame_fv(&start_fv);
             // Two frames give the frame period, and a reading to hold on.
             unsigned long sum = 0;
             int n = 0;
-            for (; n < 2 && !af_cancel && frame_wait(); n++) sum += frame_fv();
+            for (unsigned v = 0; n < 2 && !af_cancel && frame_wait() && frame_fv(&v); n++) sum += v;
             long period = n == 2 ? frame_period_us() : 0;
             af_sweep_rot_us = period * setting_int(&SET_LENS_SWEEP_TURN) / 100;
             long fit = (af_sweep_rot_us * setting_int(&SET_LENS_SWEEP_STEP_HZ) + 500000) / 1000000;
@@ -1488,12 +1489,21 @@ static void af_run_one_pass(bool settle) {
                 log_i("autofocus: %s", line);
                 goto out;
             }
-            log_i("autofocus: the sweep did not finish (%d frames); stepping instead", ps.out_frames);
-            // What the sweep spent is out of the pass's budget, not on top of it.
+            // What the sweep spent is out of the pass's budget, not on top of it: with none left
+            // the pass ends here. Never 0 to af3, which takes that for its own default.
             step_budget_ms -= now_ms() - t_sweep;
-            if (step_budget_ms < AF_TOTAL_BUDGET_MS / 4) {
-                step_budget_ms = AF_TOTAL_BUDGET_MS / 4;
+            if (step_budget_ms < 1000) {
+                if (trf) fclose(trf);
+                af_focus_pos = -1;
+                af3_last_peak = sweep_last_fv = 0;
+                af_focus_invalidate();
+                snprintf(line, sizeof(line), "failed: out of time (mag=%.1f frames=%d)",
+                         (double)mag_now, ps.out_frames);
+                af_set_result(line);
+                log_i("autofocus: %s", line);
+                goto out;
             }
+            log_i("autofocus: the sweep did not finish (%d frames); stepping instead", ps.out_frames);
         }
         Af3IO io3 = {.step = af_io_step, .fv = af_io_fv, .now_ms = af_io_now,
                      .sleep_ms = af_io_sleep, .ctx = NULL};

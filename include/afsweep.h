@@ -7,7 +7,7 @@
 typedef struct AfSweepIO {
     int (*step)(void *ctx, int dir, int n);   // start n microsteps (+1 far); returns those taken, 0 at a stop
     bool (*wait_frame)(void *ctx);
-    unsigned (*fv)(void *ctx);
+    bool (*fv)(void *ctx, unsigned *v);   // the frame's statistic; false: none could be read
     long (*now_ms)(void *ctx);
     void *ctx;
 } AfSweepIO;

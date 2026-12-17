@@ -18,8 +18,9 @@
 
 // How long a wait may take: a frame at 5 fps and some.
 #define FRAME_WAIT_MS 250
-// A longer gap than this between two waits had something else between them.
-#define FRAME_GAP_US 220000L
+// A longer gap than this between two waits had something else between them: any frame the
+// wait above accepts is shorter.
+#define FRAME_GAP_US (FRAME_WAIT_MS * 1000L + 30000L)
 
 static long long last_us;
 static long period_us;
@@ -46,18 +47,21 @@ bool frame_ready(void) {
     // A period from a pass long ago may be another frame rate's.
     period_us = 0;
     last_us = 0;
-    return sdk_wait_frame && sdk_get_focus_zones && frame_wait() && frame_fv() > 0;
+    unsigned v = 0;
+    return sdk_wait_frame && sdk_get_focus_zones && frame_wait() && frame_fv(&v) && v > 0;
 }
 
 long frame_period_us(void) { return period_us; }
 
-unsigned frame_fv(void) {
+bool frame_fv(unsigned *v) {
+    *v = 0;
     // The core's largest grid, AF_ZONE_FIELDS values a zone; one caller, the
     // engine worker.
     static unsigned short z[512 * AF_ZONE_FIELDS];
     unsigned rows = 0, cols = 0;
-    if (!sdk_get_focus_zones || !sdk_get_focus_zones(z, sizeof z / sizeof *z, &rows, &cols)) {
-        return 0;
+    if (!sdk_get_focus_zones || !sdk_get_focus_zones(z, sizeof z / sizeof *z, &rows, &cols) ||
+        !rows || !cols) {
+        return false;
     }
     // The middle half of the grid each way, as sdk_get_focus_value() sums it:
     // the four filter banks of each zone.
@@ -68,5 +72,6 @@ unsigned frame_fv(void) {
             s += (unsigned long long)f[0] + f[1] + f[2] + f[3];
         }
     }
-    return s > 0xFFFFFFFFull ? 0xFFFFFFFFu : (unsigned)s;
+    *v = s > 0xFFFFFFFFull ? 0xFFFFFFFFu : (unsigned)s;
+    return true;
 }

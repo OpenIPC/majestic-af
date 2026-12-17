@@ -171,7 +171,7 @@ int motion_focus_expected(void) { return -1; }
 bool frame_ready(void) { return false; }
 bool frame_wait(void) { return false; }
 long frame_period_us(void) { return 0; }
-unsigned frame_fv(void) { return 0; }
+bool frame_fv(unsigned *v) { *v = 0; return false; }
 bool motion_focus_home(void) { return false; }
 int motion_focus_pos(void) { return -1; }
 int motion_focus_last_dir(void) { return 0; }

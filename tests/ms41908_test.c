@@ -549,6 +549,28 @@ TEST a_timed_step_is_one_burst(void) {
     PASS();
 }
 
+// A timed burst is started and not waited for, so whatever moves the lens next
+// -- an operator's move that preempts the sweep, a stepped search after it --
+// waits for it to finish turning rather than cut it short.
+static long long t_pulse[2];
+static void second_pulse(void) { t_pulse[1] = fake_now_us(); }
+static void first_pulse(void) {
+    t_pulse[0] = fake_now_us();
+    fake_at_burst(1, second_pulse);
+}
+TEST the_next_burst_waits_for_a_timed_one(void) {
+    open_board();
+    ASSERT(ACT.open());
+    wait_idle();
+    t_pulse[0] = t_pulse[1] = 0;
+    fake_at_burst(1, first_pulse);
+    ASSERT_EQ(5, ACT.focus_step_timed(+1, 5, 30000));
+    ASSERT_EQ(5, ACT.focus_step(+1, 5));
+    ASSERT(t_pulse[0] > 0 && t_pulse[1] > 0);
+    ASSERT(t_pulse[1] - t_pulse[0] >= 30000);
+    PASS();
+}
+
 TEST full_track_table_loads(void) {
     char text[2048];
     size_t at = (size_t)snprintf(text, sizeof text, "%s", BOARD);
@@ -897,6 +919,7 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(a_zoom_ratio_under_2x_is_a_lens);
     RUN_TEST(focus_backlash_is_the_boards_while_it_gives_one);
     RUN_TEST(a_timed_step_is_one_burst);
+    RUN_TEST(the_next_burst_waits_for_a_timed_one);
     RUN_TEST(full_track_table_loads);
     RUN_TEST(failed_pulse_is_not_counted);
     RUN_TEST(rewired_lens_homes_again);

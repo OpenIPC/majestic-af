@@ -22,6 +22,7 @@ typedef struct {
     unsigned seed;
     long frames;
     bool lobe;           // the statistic follows LOBE in place of the crest
+    long unreadable;     // from this frame on the statistic cannot be read; 0: always can
 } Lens;
 
 // The statistic of a lens in a dark room at a sensor gain of 45, by steps from best focus:
@@ -73,15 +74,20 @@ static bool io_wait_frame(void *ctx) {
 }
 
 // A crest over the floor, with a few percent of noise.
-static unsigned io_fv(void *ctx) {
+static bool io_fv(void *ctx, unsigned *out) {
     Lens *l = ctx;
+    if (l->unreadable && l->frames >= l->unreadable) {
+        *out = 0;
+        return false;
+    }
     int k = LAG_X100 / 100, frac = LAG_X100 % 100;
     double at = l->hist[k] + (l->hist[k + 1] - l->hist[k]) * (frac / 100.0);
     double d = (at - l->peak) / l->width;
     double v = l->lobe ? lobe_at(at - l->peak) : l->floor + (l->top - l->floor) / (1.0 + d * d);
     l->seed = l->seed * 1103515245u + 12345u;
     double noise = ((l->seed >> 16) % 61) / 1000.0 - 0.03;
-    return (unsigned)(v * (1.0 + noise));
+    *out = (unsigned)(v * (1.0 + noise));
+    return true;
 }
 
 static long io_now(void *ctx) { return ((Lens *)ctx)->frames * 40; }
@@ -186,6 +192,56 @@ TEST noise_far_from_the_peak_does_not_turn_the_sweep(void) {
     PASS();
 }
 
+// Best focus at a travel stop, or past it where the lens cannot go: the sweep
+// rises to the stop and stays at the top there, so the stop is the peak --
+// approached from either side, and from a pass that starts at the stop.
+TEST lands_on_a_peak_at_either_stop(void) {
+    static const struct { long start, peak, lens_lo, lens_hi; } at[] = {
+        {800, 1310, TRAVEL - SLACK - 4, TRAVEL},    // past the far stop
+        {TRAVEL, 1310, TRAVEL - SLACK - 4, TRAVEL}, // starting there
+        {400, -30, 0, 4},                           // past the near stop
+        {0, -30, 0, 4},                             // starting there
+    };
+    for (unsigned i = 0; i < sizeof at / sizeof *at; i++) {
+        for (int first = -1; first <= 1; first += 2) {
+            Lens l;
+            lens_init(&l, at[i].start, at[i].peak, 1600, 15);
+            l.width = 120;   // a wide crest: high at the stop
+            AfSweepIO io = IO;
+            io.ctx = &l;
+            AfSweepParams p = params(first);
+            ASSERTm("found", afsweep_run(&io, &p));
+            ASSERT(l.lens >= at[i].lens_lo && l.lens <= at[i].lens_hi);
+        }
+    }
+    PASS();
+}
+
+// A statistic that cannot be read ends the pass: neither a found peak nor a
+// travel searched in vain, whichever part of the pass it stops in.
+TEST an_unread_statistic_ends_the_pass(void) {
+    // How many frames the pass takes when every one reads: the last are its settle.
+    Lens whole;
+    lens_init(&whole, 800, 880, 1600, 15);
+    AfSweepIO wio = IO;
+    wio.ctx = &whole;
+    AfSweepParams wp = params(1);
+    ASSERT(afsweep_run(&wio, &wp));
+    const long from[] = {3, whole.frames / 2, whole.frames - 1};   // early, mid-sweep, in the settle
+    for (unsigned i = 0; i < sizeof from / sizeof *from; i++) {
+        Lens l;
+        lens_init(&l, 800, 880, 1600, 15);
+        l.unreadable = from[i];
+        AfSweepIO io = IO;
+        io.ctx = &l;
+        AfSweepParams p = params(1);
+        ASSERT_FALSE(afsweep_run(&io, &p));
+        ASSERT_FALSE(p.out_found);
+        ASSERT_FALSE(p.out_swept);
+    }
+    PASS();
+}
+
 SUITE(afsweep_suite) {
     RUN_TEST(passes_a_shelf_and_dip_before_the_peak);
     RUN_TEST(noise_far_from_the_peak_does_not_turn_the_sweep);
@@ -193,6 +249,8 @@ SUITE(afsweep_suite) {
     RUN_TEST(lands_on_the_peak_from_both_sides);
     RUN_TEST(noise_finds_nothing_and_returns);
     RUN_TEST(finds_the_peak_over_a_high_floor);
+    RUN_TEST(lands_on_a_peak_at_either_stop);
+    RUN_TEST(an_unread_statistic_ends_the_pass);
 }
 
 GREATEST_MAIN_DEFS();
