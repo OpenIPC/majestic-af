@@ -67,6 +67,11 @@ typedef struct Actuator {
     // does the capability line offer `frame=WxH`, so a client can centre a
     // point of the picture with one counted move per axis. NON-BLOCKING.
     bool (*frame_steps)(int *w, int *h);
+    // Optional, with move_steps: each axis's travel from stop to stop, in the
+    // steps move_steps counts; 0 for an axis whose travel is not known. Where
+    // frame_steps says nothing, motion.c works the frame out from it, the
+    // travel in degrees and the lens's field of view (fov.h). NON-BLOCKING.
+    void (*travel)(int *pan, int *tilt);
     // Optional: where the pan/tilt head is, each axis -1..1 across its travel,
     // right and up positive (the verbs' own directions), and which of the two
     // it can vouch for: an axis not homed, or with no known travel, is not

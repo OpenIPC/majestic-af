@@ -148,6 +148,15 @@ A rate of 0 is the head's own.
 | `headRestore` | true | ms32006 | take the position the last run saved |
 | `headRecalibrateSteps`, `headRecalibrateIdleMs` | 0, 30000 | ms32006 | calibrate an axis again after this many steps, once the head has stood still this long |
 | `headPositionFile`, `headPresetFile` | `/tmp/ms32006.pos`, `/etc/ms32006.presets` | ms32006 | where the position and the presets are kept |
+| `headPanDegrees`, `headTiltDegrees` | 0 | both | the angle each axis turns through from stop to stop; 0: not known |
+| `lensFovH`, `lensFovV` | 0 | any lens | the picture's field of view at the widest zoom, degrees; 0: not known |
+
+Where the board has measured no `headPanFrame`/`headTiltFrame`, the plugin works the
+frame out from the travel, the travel in degrees and the field of view at the zoom
+the lens is at now: `2·atan(tan(fov/2) / magnification)` of the travel's degrees. The
+capability line then says ` frame=WxH`, which narrows as the lens zooms in, and the
+core offers ONVIF RelativeMove in the field-of-view space. A frame whose half does
+not fit one counted move (`2 × 1000` steps) is not offered.
 
 A camera with two motors on two wires -- a speed dome whose zoom/focus lens and
 pan/tilt base are separate (the HI3516D_N81820 dome: an MS41908M lens on SPI, a

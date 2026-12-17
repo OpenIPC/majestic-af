@@ -33,6 +33,7 @@ add_library(majestic-af SHARED
     src/actuator.c
     src/schema.c
     src/settings.c
+    src/fov.c
     src/act_uart.c
     src/act_ms41908.c
     src/ms41908_calc.c
@@ -46,6 +47,8 @@ add_library(majestic-af SHARED
     src/ms32006_calc.c)
 
 target_include_directories(majestic-af PRIVATE include)
+# fov.c: atan/tan. Part of libc on musl, a library of its own on uClibc and glibc.
+target_link_libraries(majestic-af PRIVATE m)
 
 if(EXISTS "${LIBMOTORS_DIR}/src/libmotors.c")
     set(HAVE_ACT_MOTORSD ON)
@@ -137,6 +140,12 @@ if(NOT CMAKE_CROSSCOMPILING)
     target_link_libraries(gpiostep_test PRIVATE pthread)
     add_test(NAME gpiostep COMMAND gpiostep_test)
 
+    # The frame a head turns through, from its travel and the lens's field of view.
+    add_executable(fov_test tests/fov_test.c src/fov.c)
+    target_include_directories(fov_test PRIVATE include tests)
+    target_link_libraries(fov_test m)
+    add_test(NAME fov COMMAND fov_test)
+
     # The kmotor backend's pure logic: verb -> the driver's command, the speed
     # scale, and the position arithmetic.
     add_executable(kmotor_test
@@ -204,10 +213,11 @@ if(NOT CMAKE_CROSSCOMPILING)
     # motion.c's report of motion to the core for a backend that cannot see its
     # motor: the real motion.c and its watchdog thread, a fake actuator, and the
     # engine and core seams stubbed.
-    add_executable(motion_report_test tests/motion_report_test.c src/motion.c src/proto.c src/settings.c)
+    add_executable(motion_report_test tests/motion_report_test.c src/motion.c src/proto.c src/settings.c
+        src/fov.c)
     target_include_directories(motion_report_test PRIVATE include tests)
     target_compile_definitions(motion_report_test PRIVATE FILE_BASENAME="motion")
-    target_link_libraries(motion_report_test PRIVATE pthread)
+    target_link_libraries(motion_report_test PRIVATE pthread m)
     add_test(NAME motion_report COMMAND motion_report_test)
 
     # plugin.c's command adapter: the answers the core reads, with the engine,

@@ -1314,6 +1314,14 @@ static long ms6_step_time(enum PtzVerb v, int speed) {
     return ms;
 }
 
+// Each axis's travel from the settings, 0 where it is not known (Actuator.travel).
+static void ms6_travel(int *pan, int *tilt) {
+    pthread_mutex_lock(&s_mu);
+    *pan = s_cfg.travel[MS6_PAN];
+    *tilt = s_cfg.travel[MS6_TILT];
+    pthread_mutex_unlock(&s_mu);
+}
+
 // Known on an axis that has a travel and a position counted from a seek or
 // kept from the last run, and never mid-seek. While the head turns it is the
 // count at the end of the last segment, at most MS6_SEGMENT_MS old.
@@ -1504,6 +1512,7 @@ const Actuator act_ms32006 = {
     .close = ms6_close,
     .emit = ms6_emit,
     .move_steps = ms6_move_steps,
+    .travel = ms6_travel,
     .step_ms = ms6_step_time,
     // No frame_steps. The one measurement there is (steps to centre a point,
     // at the wide end of a zoom lens) is a cubic in the offset, about 10 %

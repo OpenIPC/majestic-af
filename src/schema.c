@@ -78,8 +78,8 @@ static void put_setting(Out *o, const Setting *s) {
             s->def, s->min, s->max);
         break;
     case SETTING_NUMBER:
-        put(o, ":{\"type\":\"number\",\"default\":%d,\"minimum\":%d,\"maximum\":%d",
-            s->def, s->min, s->max);
+        put(o, ":{\"type\":\"number\",\"default\":%d,\"minimum\":%g,\"maximum\":%g",
+            s->def, (double)s->num_min, (double)s->num_max);
         break;
     case SETTING_STRING:
         put(o, ":{\"type\":\"string\",\"default\":");

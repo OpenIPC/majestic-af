@@ -149,7 +149,8 @@ TEST lens_defaults_are_the_backends_constants(void) {
     ASSERT(schema_write(buf, sizeof buf, actuator_choice, actuator_head_choice));
     ASSERT(strstr(buf, "\"lensZoomSteps\":{\"type\":\"integer\",\"default\":2610,") != NULL);
     ASSERT(strstr(buf, "\"lensFocusSteps\":{\"type\":\"integer\",\"default\":1280,") != NULL);
-    ASSERT(strstr(buf, "\"lensZoomMax\":{\"type\":\"number\",\"default\":16,") != NULL);
+    ASSERT(strstr(buf, "\"lensZoomMax\":{\"type\":\"number\",\"default\":16,\"minimum\":1.1,"
+                       "\"maximum\":60,") != NULL);
     PASS();
 }
 
@@ -272,6 +273,10 @@ TEST every_setting_is_a_whole_plugin_key(void) {
             ASSERT(s->min <= s->max);
             ASSERT_EQ(s->def, setting_int_of(s, s->def));
         }
+        if (s->type == SETTING_NUMBER) {
+            ASSERTm(s->key, s->num_min < s->num_max);
+            ASSERTm(s->key, s->def >= s->num_min && s->def <= s->num_max);
+        }
         if (s->type == SETTING_STRING && s->choices) {
             bool listed = false;
             for (unsigned c = 0; s->choices(c); c++) {
@@ -376,10 +381,13 @@ TEST a_number_may_have_a_fraction(void) {
     cfg_str = "x4";
     ASSERT_IN_RANGE(16.0f, setting_number(&SET_LENS_ZOOM_MAX), 0.0001f);
     ASSERT_EQ(2, logs);
-    ASSERT(strstr(last_log, "ptz.lensZoomMax=x4 is not a number in 1..60") != NULL);
+    ASSERT(strstr(last_log, "ptz.lensZoomMax=x4 is not a number in 1.1..60") != NULL);
+    cfg_str = "1";   // no zoom: refused where the schema refuses it
+    ASSERT_IN_RANGE(16.0f, setting_number(&SET_LENS_ZOOM_MAX), 0.0001f);
+    ASSERT_EQ(3, logs);
     cfg_str = NULL;
     ASSERT_IN_RANGE(16.0f, setting_number(&SET_LENS_ZOOM_MAX), 0.0001f);
-    ASSERT_EQ(2, logs);
+    ASSERT_EQ(3, logs);
     cfg_key = NULL;
     PASS();
 }
