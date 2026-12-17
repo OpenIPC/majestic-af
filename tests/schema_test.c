@@ -368,13 +368,15 @@ TEST a_number_may_have_a_fraction(void) {
     ASSERT_IN_RANGE(2.9f, setting_number(&SET_LENS_ZOOM_MAX), 0.0001f);
     cfg_str = "20";
     ASSERT_IN_RANGE(20.0f, setting_number(&SET_LENS_ZOOM_MAX), 0.0001f);
+    cfg_str = "1.88";   // a lens of less than 2x
+    ASSERT_IN_RANGE(1.88f, setting_number(&SET_LENS_ZOOM_MAX), 0.0001f);
     logs = 0;
     cfg_str = "70";
     ASSERT_IN_RANGE(16.0f, setting_number(&SET_LENS_ZOOM_MAX), 0.0001f);
     cfg_str = "x4";
     ASSERT_IN_RANGE(16.0f, setting_number(&SET_LENS_ZOOM_MAX), 0.0001f);
     ASSERT_EQ(2, logs);
-    ASSERT(strstr(last_log, "ptz.lensZoomMax=x4 is not a number in 2..60") != NULL);
+    ASSERT(strstr(last_log, "ptz.lensZoomMax=x4 is not a number in 1..60") != NULL);
     cfg_str = NULL;
     ASSERT_IN_RANGE(16.0f, setting_number(&SET_LENS_ZOOM_MAX), 0.0001f);
     ASSERT_EQ(2, logs);

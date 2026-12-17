@@ -1256,6 +1256,12 @@ static void ms_lens_from_config(void) {
     l.zoom_max = setting_int(&SET_LENS_ZOOM_STEPS);
     l.focus_max = setting_int(&SET_LENS_FOCUS_STEPS);
     l.mag_max = setting_number(&SET_LENS_ZOOM_MAX);
+    // 1x is no zoom at all, and the curve from MS_MAG_MIN to it would divide by nothing.
+    if (!(l.mag_max > MS_MAG_MIN)) {
+        log_w("ms41908: ptz.%s=%.2f is no zoom; using %d", SET_LENS_ZOOM_MAX.key,
+              (double)l.mag_max, SET_LENS_ZOOM_MAX.def);
+        l.mag_max = (float)SET_LENS_ZOOM_MAX.def;
+    }
     l.zoom_reversed = setting_bool(&SET_LENS_ZOOM_REVERSED);
     l.focus_reversed = setting_bool(&SET_LENS_FOCUS_REVERSED);
     s_lens = l;

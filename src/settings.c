@@ -148,8 +148,9 @@ const Setting SET_LENS_FOCUS_STEPS = INT("lensFocusSteps", MS_FOCUS_MAX, 200, 20
     "Lens focus travel", "MS41908 lens only: focus microsteps from one end stop to the other.");
 
 const Setting SET_LENS_ZOOM_MAX = {.key = "lensZoomMax", .type = SETTING_NUMBER,
-    .def = (int)MS_MAG_MAX, .min = 2, .max = 60, .unit = "x", .title = "Lens zoom ratio",
-    .help = "MS41908 lens only: the magnification at the tele end; 2.9 is a 2.9x lens."};
+    .def = (int)MS_MAG_MAX, .min = 1, .max = 60, .unit = "x", .title = "Lens zoom ratio",
+    .help = "MS41908 lens only: the magnification at the tele end, more than 1; 1.88 is a "
+            "1.88x lens."};
 
 const Setting SET_LENS_ZOOM_REVERSED = BOOL("lensZoomReversed", 0, "Lens zoom reversed",
     "MS41908 lens only: the zoom motor's home stop is the wide end, not the tele end.");

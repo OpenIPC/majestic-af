@@ -497,6 +497,23 @@ TEST reopened_lens_stays_where_it_was(void) {
 }
 
 // A table of all the points it may have is one line longer than most.
+// A lens of less than 2x is a lens; 1x is none, and is the default instead.
+TEST a_zoom_ratio_under_2x_is_a_lens(void) {
+    open_board();
+    cfg_set("lensZoomMax", "1.88");
+    ASSERT(ACT.open());
+    wait_idle();
+    ASSERT_FALSE(logged("is no zoom"));
+    ACT.close();
+    open_board();
+    cfg_set("lensZoomMax", "1");
+    log_clear();
+    ASSERT(ACT.open());
+    wait_idle();
+    ASSERT(logged("ptz.lensZoomMax=1.00 is no zoom; using 16"));
+    PASS();
+}
+
 TEST full_track_table_loads(void) {
     char text[2048];
     size_t at = (size_t)snprintf(text, sizeof text, "%s", BOARD);
@@ -842,6 +859,7 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(zoom_carries_focus_along_the_curve);
     RUN_TEST(manual_focus_is_kept_through_a_zoom_and_stops_hold);
     RUN_TEST(reopened_lens_stays_where_it_was);
+    RUN_TEST(a_zoom_ratio_under_2x_is_a_lens);
     RUN_TEST(full_track_table_loads);
     RUN_TEST(failed_pulse_is_not_counted);
     RUN_TEST(rewired_lens_homes_again);
