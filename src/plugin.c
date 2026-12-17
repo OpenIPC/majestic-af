@@ -133,6 +133,12 @@ const char *af_plugin_call(const char *cmd, const char *val) {
             motion_follow_night(!strcmp(val, "daynight:night"));
             return af_book_daynight();
         }
+        // The mode night mode is in when it starts, and after this plugin
+        // loads: not a switch, so no focus pass, but a latching filter that a
+        // power cut or a kill left in the other position is set right.
+        if (!strcmp(val, "daynight:day:start") || !strcmp(val, "daynight:night:start")) {
+            return motion_follow_night(!strcmp(val, "daynight:night:start")) ? "set" : "none";
+        }
         return NULL;
     }
 

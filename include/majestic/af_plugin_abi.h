@@ -26,7 +26,8 @@ extern "C" {
 // One command per call. The two tokens mirror the legacy plugin_call shape so
 // the same entry can be driven over the TCP:4000 command server unchanged.
 //   cmd = "autofocus", val in { "run", "settle", "status", "daynight:day",
-//                               "daynight:night" }
+//                               "daynight:night", "daynight:day:start",
+//                               "daynight:night:start" }
 //       run     -> "started" | "restarted" | "busy" | "unavailable"
 //       settle  -> same, run only after the pipeline is quiet
 //       daynight:day, daynight:night -> "booked" | "manual": the core's
@@ -38,6 +39,18 @@ extern "C" {
 //                  exposure has settled, or does not ("manual": the owner set
 //                  focusMode manual). Sent and not awaited: a plugin that
 //                  predates it answers NULL and the core carries on.
+//       daynight:day:start, daynight:night:start -> "set" | "none": the mode
+//                  night mode is in, said when it starts or restarts and after
+//                  the plugin loads -- not a switch. The IR-cut filter such an
+//                  actuator drives is latching and stays where a power cut or
+//                  a kill left it, so it is sent the verb; no focus pass is
+//                  booked. "set": a filter took the pulse now, so the picture
+//                  may change; "none": none did (no such filter, or one not
+//                  open yet, which is sent the mode when it opens). A plugin
+//                  that predates it answers NULL. A core
+//                  whose plugin says " ircut=night" on its capability line,
+//                  on a board with no IR-cut pins of its own, drives no
+//                  filter of its own.
 //       status  -> "idle" | "running" | "done fv=... peak=... mag=... pos=..."
 //                  | "failed: <reason>"
 //       "unavailable" means there is no motor to drive (the focus port is
