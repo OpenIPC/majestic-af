@@ -39,12 +39,15 @@ extern "C" {
 //                  exposure has settled, or does not ("manual": the owner set
 //                  focusMode manual). Sent and not awaited: a plugin that
 //                  predates it answers NULL and the core carries on.
-//       daynight:day:start, daynight:night:start -> "set": the mode night
-//                  mode is in, said when it starts or restarts and after the
-//                  plugin loads -- not a switch. The IR-cut filter such an
+//       daynight:day:start, daynight:night:start -> "set" | "none": the mode
+//                  night mode is in, said when it starts or restarts and after
+//                  the plugin loads -- not a switch. The IR-cut filter such an
 //                  actuator drives is latching and stays where a power cut or
 //                  a kill left it, so it is sent the verb; no focus pass is
-//                  booked. A plugin that predates it answers NULL. A core
+//                  booked. "set": a filter took the pulse now, so the picture
+//                  may change; "none": none did (no such filter, or one not
+//                  open yet, which is sent the mode when it opens). A plugin
+//                  that predates it answers NULL. A core
 //                  whose plugin says " ircut=night" on its capability line,
 //                  on a board with no IR-cut pins of its own, drives no
 //                  filter of its own.

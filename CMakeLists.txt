@@ -216,7 +216,8 @@ if(NOT CMAKE_CROSSCOMPILING)
     add_executable(motion_report_test tests/motion_report_test.c src/motion.c src/proto.c src/settings.c
         src/fov.c)
     target_include_directories(motion_report_test PRIVATE include tests)
-    target_compile_definitions(motion_report_test PRIVATE FILE_BASENAME="motion")
+    target_compile_definitions(motion_report_test PRIVATE FILE_BASENAME="motion"
+        MOTION_NIGHT_RETRY_MS=50)
     target_link_libraries(motion_report_test PRIVATE pthread m)
     add_test(NAME motion_report COMMAND motion_report_test)
 

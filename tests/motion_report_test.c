@@ -111,8 +111,12 @@ static bool head_open(void) { return head_opens; }
 static void head_close(void) { note('H', CLOSED); }
 static int head_speed = -1;
 static bool head_stop_fails = false;
+static bool head_refuses_daynight = false;   /* a chip that will not pulse for now */
 static bool head_emit(enum PtzVerb v, int speed) {
     if (v == PTZ_STOP && head_stop_fails) {
+        return false;
+    }
+    if ((v == PTZ_DAY || v == PTZ_NIGHT) && head_refuses_daynight) {
         return false;
     }
     note('H', v);
@@ -1385,7 +1389,35 @@ TEST night_mode_opens_nothing(void) {
     ASSERT_FALSE(motion_follow_night(true));
     ASSERT_FALSE(motion_is_open());
     ASSERT_EQ(0, ev_n);
+    // ...but the mode is kept, and the lens is sent it when it opens.
+    start(false);
+    ASSERT(event(0, 'L', PTZ_NIGHT));
+    stop();
     fake.ircut_follows_night = false;
+    PASS();
+}
+
+// A head that is open but refuses the pulse for now (a chip not answering) is
+// sent the mode again on a later motion_ready(), at most every
+// MOTION_NIGHT_RETRY_MS, until it takes it; then never again.
+TEST a_refused_pulse_is_tried_again(void) {
+    start_with_head(false);
+    head_ircut = true;
+    head.ircut_follows_night = true;
+    head_refuses_daynight = true;
+    ASSERT_FALSE(motion_follow_night(true));
+    ASSERT_EQ(0, ev_n);
+    head_refuses_daynight = false;
+    ASSERT(motion_ready());   // too soon: not tried yet
+    ASSERT_EQ(0, ev_n);
+    sleep_ms(80);
+    ASSERT(motion_ready());
+    ASSERT(event(0, 'H', PTZ_NIGHT));
+    int n = ev_n;
+    sleep_ms(80);
+    ASSERT(motion_ready());   // taken: nothing owed
+    ASSERT_EQ(n, ev_n);
+    stop_with_head();
     PASS();
 }
 
@@ -1443,6 +1475,7 @@ SUITE(motion_report_suite) {
     RUN_TEST(an_operators_day_goes_to_a_head_that_owns_the_filter);
     RUN_TEST(a_lens_without_day_and_night_leaves_them_to_the_head);
     RUN_TEST(night_mode_opens_nothing);
+    RUN_TEST(a_refused_pulse_is_tried_again);
     RUN_TEST(calibration_is_offered_before_the_heads_tokens);
     RUN_TEST(a_calibration_goes_to_the_head);
 }

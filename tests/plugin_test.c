@@ -52,10 +52,11 @@ const char *motion_describe(char *buf, size_t n) {
     return buf;
 }
 static int follows = 0, followed_night = -1;
+static bool follow_takes = true;   /* a filter's motor took the pulse */
 bool motion_follow_night(bool night) {
     follows++;
     followed_night = night;
-    return true;
+    return follow_takes;
 }
 const char *af_status(void) { return "idle"; }
 int af_trigger(bool settle) {
@@ -150,6 +151,11 @@ TEST a_start_sets_the_filter_and_books_no_pass(void) {
     ASSERT_EQ(3, follows);
     ASSERT_EQ(1, daynight_bookings);
     ASSERT_EQ(NULL, af_plugin_call("autofocus", "daynight:dusk:start"));
+    // No filter took a pulse -- none here, or one not open yet -- so nothing
+    // moved, and the core has no movement to blank motion detection for.
+    follow_takes = false;
+    ASSERT_STR_EQ("none", af_plugin_call("autofocus", "daynight:day:start"));
+    follow_takes = true;
     PASS();
 }
 

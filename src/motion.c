@@ -67,9 +67,15 @@ static bool mo_preset_running = false;
 static bool mo_head_failed = false;       // as mo_open_failed, for the head
 // The mode night mode is in, as the core last said it (-1: not said yet), and
 // whether the motor that drives the IR-cut filter is still owed it
-// (night_send_locked).
+// (night_send_locked): when it may be tried again, and whether its refusal was
+// said.
+#ifndef MOTION_NIGHT_RETRY_MS
+#define MOTION_NIGHT_RETRY_MS 5000
+#endif
 static int mo_night = -1;
 static bool mo_night_owed = false;
+static long mo_night_retry_at = 0;
+static bool mo_night_refusal_said = false;
 static bool night_send_locked(void);
 static long mo_head_last_fail_log;
 static enum PtzVerb mo_verb = PTZ_STOP;   // the manual move now running
@@ -456,6 +462,11 @@ bool motion_start(void) {
     }
     mo_head_open = false;
     head_open_locked();
+    // A mode said before the lens opened (head_open_locked sends it to a head
+    // that opened just now; this is for a filter on the lens, or none).
+    if (mo_night_owed) {
+        night_send_locked();
+    }
     mo_pan_invert = setting_bool(&SET_PAN_INVERT);
     mo_tilt_invert = setting_bool(&SET_TILT_INVERT);
 
@@ -522,6 +533,9 @@ bool motion_ready(void) {
         pthread_mutex_lock(&mo_mu);
         if (mo_open && !mo_down) {
             head_open_locked();
+            if (mo_night_owed && now_ms() >= mo_night_retry_at) {
+                night_send_locked();
+            }
         }
         pthread_mutex_unlock(&mo_mu);
         // Idempotent, and asked EVERY time rather than only on the transition:
@@ -574,6 +588,7 @@ void motion_close(void) {
     pthread_mutex_lock(&mo_mu);
     mo_night = -1;
     mo_night_owed = false;
+    mo_night_refusal_said = false;
     if (mo_open) {
         if (mo_verb != PTZ_STOP && mo_preset_running) {
             mo_preset_running = false;   // the head finishes the go-to by itself
@@ -1070,24 +1085,32 @@ enum MotionCalibrate motion_calibrate(void) {
 
 // Send the filter's motor the mode the core last said (mo_night). Under mo_mu.
 // Only a motor already open: a night-mode switch is no reason to open a port,
-// least of all with ptz.enabled off, when the engine left it shut. With the
-// motors open but the filter's own not yet -- a head that opens after the lens,
-// or on a retry -- the mode is owed to it, and sent when it opens: the filter is
-// latching, and would otherwise stay where it was until the next switch.
+// least of all with ptz.enabled off, when the engine left it shut. Until that
+// motor takes the pulse the mode is owed to it -- the lens not open yet, a head
+// that opens after it or on a retry, a chip that refuses a pulse for a while --
+// and sent again when the lens or the head opens, and on a later
+// motion_ready() at most every MOTION_NIGHT_RETRY_MS: the filter is latching,
+// and would otherwise stay where it was until the next switch. Nothing is owed
+// once the motors are open and none of them drives a filter.
 static bool night_send_locked(void) {
     const enum PtzVerb v = mo_night ? PTZ_NIGHT : PTZ_DAY;
-    const Actuator *a = mo_open ? owner(v) : NULL;
-    bool ok = false;
-    if (a && a->ircut_follows_night && a->has && a->has(v)) {
-        ok = a->emit(v, 0);
-        if (!ok) {
-            log_w("ptz: %s did not take the %s pulse for night mode", a->name,
-                  mo_night ? "night" : "day");
-        }
-    }
     const Actuator *filter = mo_head && mo_head->ircut_follows_night ? mo_head
                            : mo_act && mo_act->ircut_follows_night ? mo_act : NULL;
-    mo_night_owed = !ok && mo_open && filter && !(filter == mo_head ? mo_head_open : true);
+    const Actuator *a = mo_open ? owner(v) : NULL;
+    bool ok = false;
+    if (a && a == filter && a->has && a->has(v)) {
+        ok = a->emit(v, 0);
+        if (!ok && !mo_night_refusal_said) {
+            log_w("ptz: %s did not take the %s pulse for night mode; trying again", a->name,
+                  mo_night ? "night" : "day");
+            mo_night_refusal_said = true;
+        }
+    }
+    if (ok) {
+        mo_night_refusal_said = false;
+    }
+    mo_night_owed = !ok && !(mo_open && !filter);
+    mo_night_retry_at = now_ms() + MOTION_NIGHT_RETRY_MS;
     return ok;
 }
 
