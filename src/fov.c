@@ -19,5 +19,7 @@ int fov_steps(int travel_steps, double travel_deg, double fov) {
     if (travel_steps <= 0 || !(travel_deg > 0.0) || !(fov > 0.0)) {
         return 0;
     }
-    return (int)lround(travel_steps * fov / travel_deg);
+    double steps = travel_steps * fov / travel_deg;
+    // More than any count could be is no frame: an int cannot hold it.
+    return steps < 1e9 ? (int)lround(steps) : 0;
 }

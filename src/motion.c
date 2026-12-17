@@ -1260,13 +1260,21 @@ static bool motion_frame_measured(const Actuator *pt, int *w, int *h) {
 // line says the frame at the zoom the lens is at when it is asked for.
 // Both axes or neither: a frame of one is no frame. And only one whose half fits
 // a counted move, since a point at the picture's edge is half a frame away.
-static bool motion_frame_from_fov(const Actuator *pt, int *w, int *h) {
+// A lens that zooms and has not said its magnification yet may be at any zoom,
+// so it has no frame until it does; a lens that does not zoom is at its widest.
+static bool motion_frame_from_fov(const Actuator *pt, bool zooms, int *w, int *h) {
     int pan = 0, tilt = 0;
     if (!pt->travel) {
         return false;
     }
+    float mag = af_zoom_mag();   // a leaf lock; below 1 while the lens has said none
+    if (zooms && !(mag >= 1.0f)) {
+        return false;
+    }
+    if (!zooms) {
+        mag = 1.0f;
+    }
     pt->travel(&pan, &tilt);
-    float mag = af_zoom_mag();   // a leaf lock; -1 for a lens that reports none
     int fw = fov_steps(pan, setting_number(&SET_HEAD_PAN_DEGREES),
                        fov_at(setting_number(&SET_LENS_FOV_H), mag));
     int fh = fov_steps(tilt, setting_number(&SET_HEAD_TILT_DEGREES),
@@ -1369,7 +1377,7 @@ const char *motion_describe(char *buf, size_t n) {
     }
     int fw = 0, fh = 0;
     if (pt && pt->move_steps && (motion_frame_measured(pt, &fw, &fh) ||
-                                 motion_frame_from_fov(pt, &fw, &fh))) {
+                                 motion_frame_from_fov(pt, has[PTZ_TELE], &fw, &fh))) {
         size_t used_ = strlen(buf);
         snprintf(buf + used_, n > used_ ? n - used_ : 0, " frame=%dx%d", fw, fh);
     }

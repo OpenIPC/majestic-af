@@ -13,7 +13,7 @@ double fov_at(double fov_wide, double mag);
 
 // The steps that turn the head by `fov` degrees, on an axis that turns
 // `travel_deg` degrees in `travel_steps` steps; 0 where any of them is unknown
-// (not above 0).
+// (not above 0), and where that is more steps than an int holds.
 int fov_steps(int travel_steps, double travel_deg, double fov);
 
 #endif

@@ -19,7 +19,8 @@ typedef struct Setting {
     const char *key;     // under ptz
     SettingType type;
     int def;             // BOOL (0/1), INT and NUMBER
-    int min, max;        // INT, NUMBER: a value outside them reads as the default
+    int min, max;        // INT: a value outside them reads as the default
+    float num_min, num_max;   // NUMBER: the same, with a fraction where it needs one
     const char *def_str; // STRING
     // STRING: the i-th value it may take, NULL past the last; NULL: any string.
     const ActuatorChoice *(*choices)(unsigned i);

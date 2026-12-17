@@ -73,7 +73,9 @@ static bool fake_emit(enum PtzVerb v, int speed) {
 // Whether the lens carries day and night (a lens MCU with an ICR does; an
 // MS41908M lens does not).
 static bool lens_daynight = true;
+static bool fake_zooms = true;   /* a lens with tele and wide */
 static bool fake_has(enum PtzVerb v) {
+    if (!fake_zooms && (v == PTZ_TELE || v == PTZ_WIDE)) return false;
     return lens_daynight || (v != PTZ_DAY && v != PTZ_NIGHT);
 }
 static int last_steps = -1;
@@ -679,14 +681,20 @@ TEST the_frame_follows_the_zoom(void) {
     cfg_fov_h = "100";
     ASSERT_EQ(NULL, strstr(motion_describe(caps, sizeof caps), " frame="));   // no lensFovV
     cfg_fov_v = "60";
-    t_mag = 0.0f;   // a lens that reports no magnification: the widest
+    t_mag = -1.0f;   // a zoom lens that has not said where it is may be at any zoom
+    ASSERT_EQ(NULL, strstr(motion_describe(caps, sizeof caps), " frame="));
+    t_mag = 1.0f;
     ASSERT(strstr(motion_describe(caps, sizeof caps), " steps=1 frame=2000x827"));
     t_mag = 2.0f;
     snprintf(want, sizeof want, " frame=%dx%d", fov_steps(7200, 360, fov_at(100, 2)),
              fov_steps(1240, 90, fov_at(60, 2)));
     ASSERT(strstr(motion_describe(caps, sizeof caps), want));
     ASSERT(strstr(want, " frame=1232x444"));
-    t_mag = 0.0f;
+    fake_zooms = false;   // a lens that does not zoom is at its widest, said or not
+    t_mag = -1.0f;
+    ASSERT(strstr(motion_describe(caps, sizeof caps), " frame=2000x827"));
+    fake_zooms = true;
+    t_mag = 1.0f;
     cfg_fov_h = "110";   // 2200 steps: half of it is more than one count
     ASSERT_EQ(NULL, strstr(motion_describe(caps, sizeof caps), " frame="));
     fake.frame_steps = fake_frame;   // what the board measured comes first
@@ -695,6 +703,7 @@ TEST the_frame_follows_the_zoom(void) {
     fake.travel = NULL;
     fake.move_steps = NULL;
     cfg_pan_deg = cfg_tilt_deg = cfg_fov_h = cfg_fov_v = NULL;
+    t_mag = 0.0f;
     stop();
     PASS();
 }

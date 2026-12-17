@@ -27,6 +27,7 @@ TEST the_steps_are_the_travels_share(void) {
     ASSERT_EQ(0, fov_steps(0, 360.0, 100.0));
     ASSERT_EQ(0, fov_steps(7200, 0.0, 100.0));
     ASSERT_EQ(0, fov_steps(7200, 360.0, 0.0));
+    ASSERT_EQ(0, fov_steps(7200, 1e-9, 100.0));   // no int holds it: none, not a wrapped one
     PASS();
 }
 

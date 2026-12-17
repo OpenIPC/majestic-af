@@ -497,7 +497,8 @@ TEST reopened_lens_stays_where_it_was(void) {
 }
 
 // A table of all the points it may have is one line longer than most.
-// A lens of less than 2x is a lens; 1x is none, and is the default instead.
+// A lens of less than 2x is a lens; 1x is none, and is the default instead:
+// the setting's range refuses it, and the lens would too.
 TEST a_zoom_ratio_under_2x_is_a_lens(void) {
     open_board();
     cfg_set("lensZoomMax", "1.88");
@@ -510,7 +511,7 @@ TEST a_zoom_ratio_under_2x_is_a_lens(void) {
     log_clear();
     ASSERT(ACT.open());
     wait_idle();
-    ASSERT(logged("ptz.lensZoomMax=1.00 is no zoom; using 16"));
+    ASSERT(logged("ptz.lensZoomMax=1 is not a number in 1.1..60; using 16"));
     PASS();
 }
 
