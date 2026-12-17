@@ -58,6 +58,9 @@
 #define MS_TRAVEL_MS ((MS_FOCUS_MAX / MS_STEP_BURST) * MS_BURST_MS)
 #define MS_TRAVEL_MAX_MS (MS_TRAVEL_MS + MS_TRAVEL_MS / 4)
 #define MS_BACKLASH_MS 150
+// The focus gear's slack on a reversal, in steps, where the board gives none
+// (ptz.lensFocusBacklash): the timed placeholder above as steps.
+#define MS_FOCUS_BACKLASH ((MS_FOCUS_MAX * MS_BACKLASH_MS) / MS_TRAVEL_MS)
 
 // The lens behind the chip. The defaults are LENS_LH13_FHD_X16, the 16x lens of
 // the varifocal HI3516D_N81820 (the libxmaf figures above); a board with another

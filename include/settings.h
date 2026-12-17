@@ -56,7 +56,7 @@ extern const Setting SET_LENS_SPIDEV, SET_LENS_SPI_MODE, SET_LENS_SPI_HZ, SET_LE
 extern const Setting SET_LENS_STROBE_GPIO, SET_LENS_ZOOM_UNITS, SET_LENS_FOCUS_UNITS;
 extern const Setting SET_LENS_ZOOM_INVERTED, SET_LENS_FOCUS_INVERTED, SET_LENS_FOCUS_REVERSED;
 extern const Setting SET_LENS_STOP_CLEAR, SET_LENS_WAIT_STREAM, SET_LENS_AUTOFOCUS;
-extern const Setting SET_LENS_ZOOM_OVERSHOOT, SET_LENS_TRACK;
+extern const Setting SET_LENS_ZOOM_OVERSHOOT, SET_LENS_TRACK, SET_LENS_FOCUS_BACKLASH;
 
 // The value majestic.yaml holds. An integer outside the setting's range, and an
 // empty or missing string, read as the default: a core that never declared the
