@@ -489,6 +489,7 @@ static bool gs_frame_steps(int *w, int *h) {
     return *w > 0 && *h > 0;
 }
 
+// Each axis's travel from the settings, 0 where it is not known (Actuator.travel).
 static void gs_travel(int *pan, int *tilt) {
     pthread_mutex_lock(&s_mu);
     *pan = s_cfg.travel[GS_PAN];
