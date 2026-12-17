@@ -78,6 +78,13 @@ const char *config_get_string(const char *path, const char *param) {
     if (!strcmp(param, "headPort")) {
         return cfg_head_port;
     }
+    // A number majestic.yaml holds reads as text too, and one it does not as NULL.
+    if (!strcmp(param, "rs485Pin")) {
+        return cfg_rs485 != INT_MIN ? "set" : NULL;
+    }
+    if (!strcmp(param, "headBaud")) {
+        return cfg_head_baud != INT_MIN ? "set" : NULL;
+    }
     return !strcmp(param, "actuator") ? cfg_actuator : NULL;
 }
 int config_get_int(const char *path, const char *param) {

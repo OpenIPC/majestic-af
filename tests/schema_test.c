@@ -317,12 +317,14 @@ TEST a_missing_or_empty_string_reads_as_the_default(void) {
 // The readers ask the core for ptz.<key>, the key the answer declared.
 TEST the_readers_ask_for_the_declared_key(void) {
     cfg_key = "presetMs";
+    cfg_str = "1500";
     cfg_int = 1500;
     ASSERT_EQ(1500, setting_int(&SET_PRESET_MS));
     cfg_key = "headPort";
     cfg_str = "/dev/ttyAMA1";
     ASSERT_STR_EQ("/dev/ttyAMA1", setting_string(&SET_HEAD_PORT));
     cfg_key = "lensSwap";
+    cfg_str = "true";
     cfg_bool = true;
     ASSERT(setting_bool(&SET_LENS_SWAP));
     ASSERT_FALSE(setting_bool(&SET_LENS_HOME));
@@ -392,6 +394,38 @@ TEST a_number_may_have_a_fraction(void) {
     PASS();
 }
 
+// A key majestic.yaml does not hold reads its default: the core answers it with
+// false or 0, not with the default it was declared with (andrein on the E340:
+// lensAutofocus and headRestore read false while unset). Held, the owner's value
+// stands, false and 0 included.
+TEST an_unset_key_reads_its_default(void) {
+    cfg_key = NULL;
+    cfg_str = NULL;
+    cfg_bool = false;
+    cfg_int = 0;
+    for (unsigned i = 0; settings_all[i]; i++) {
+        const Setting *st = settings_all[i];
+        if (st->type == SETTING_BOOL)
+            ASSERT_EQm(st->key, st->def != 0, setting_bool(st));
+        if (st->type == SETTING_INT)
+            ASSERT_EQm(st->key, st->def, setting_int(st));
+    }
+    ASSERT(setting_bool(&SET_LENS_AUTOFOCUS));
+    ASSERT(setting_bool(&SET_HEAD_RESTORE));
+    ASSERT(setting_bool(&SET_LENS_HISILICON));
+    ASSERT_EQ(600, setting_int(&SET_HEAD_RAMP_STEPS));
+    ASSERT_EQ(-1, setting_int(&SET_HEAD_CALIBRATE_OVER));
+    cfg_key = "lensAutofocus";   // held, and false
+    cfg_str = "false";
+    ASSERT_FALSE(setting_bool(&SET_LENS_AUTOFOCUS));
+    cfg_key = "headRampSteps";   // held, and 0
+    cfg_str = "0";
+    ASSERT_EQ(0, setting_int(&SET_HEAD_RAMP_STEPS));
+    cfg_key = NULL;
+    cfg_str = NULL;
+    PASS();
+}
+
 SUITE(schema_suite) {
     RUN_TEST(the_real_list_fits_and_names_every_driver);
     RUN_TEST(lists_every_choice_with_its_title);
@@ -403,6 +437,7 @@ SUITE(schema_suite) {
     RUN_TEST(an_integer_out_of_range_reads_as_the_default);
     RUN_TEST(a_missing_or_empty_string_reads_as_the_default);
     RUN_TEST(the_readers_ask_for_the_declared_key);
+    RUN_TEST(an_unset_key_reads_its_default);
     RUN_TEST(a_value_out_of_range_is_said_once);
     RUN_TEST(a_number_may_have_a_fraction);
     RUN_TEST(no_head_unless_one_is_named);

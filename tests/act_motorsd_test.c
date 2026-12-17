@@ -39,6 +39,10 @@ const char *config_get_string(const char *path, const char *param) {
     if (!strcmp(path, "ptz") && !strcmp(param, "port")) {
         return cfg_port;
     }
+    // A number majestic.yaml holds reads as text too, and one it does not as NULL.
+    if (!strcmp(path, "ptz") && (!strcmp(param, "frameWidth") || !strcmp(param, "frameHeight"))) {
+        return "set";
+    }
     return NULL;
 }
 

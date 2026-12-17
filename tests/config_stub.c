@@ -7,7 +7,6 @@
 #include <string.h>
 
 #include "majestic/af_plugin_abi.h"
-#include "settings.h"
 
 #define CFG_MAX 64
 
@@ -63,38 +62,17 @@ static const char *find(const char *path, const char *key) {
     return NULL;
 }
 
-static const Setting *declared(const char *path, const char *key) {
-    for (unsigned i = 0; !strcmp(path, "ptz") && settings_all[i]; i++) {
-        if (!strcmp(settings_all[i]->key, key)) {
-            return settings_all[i];
-        }
-    }
-    return NULL;
-}
 
 const char *config_get_string(const char *path, const char *key) {
-    const char *v = find(path, key);
-    if (v) {
-        return v;
-    }
-    const Setting *s = declared(path, key);
-    return s && s->type == SETTING_STRING ? s->def_str : NULL;
+    return find(path, key);
 }
 
 int config_get_int(const char *path, const char *key) {
     const char *v = find(path, key);
-    if (v) {
-        return (int)strtol(v, NULL, 0);
-    }
-    const Setting *s = declared(path, key);
-    return s ? s->def : 0;
+    return v ? (int)strtol(v, NULL, 0) : 0;
 }
 
 bool config_get_boolean(const char *path, const char *key) {
     const char *v = find(path, key);
-    if (v) {
-        return !strcmp(v, "true") || !strcmp(v, "1");
-    }
-    const Setting *s = declared(path, key);
-    return s && s->def;
+    return v && (!strcmp(v, "true") || !strcmp(v, "1"));
 }

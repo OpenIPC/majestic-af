@@ -1332,6 +1332,27 @@ void ms_board_read(MsBoard *b) {
               SET_LENS_TRACK.key, track);
 }
 
+// Reports of the zoom a lens holds from its own record (at open, and in answer to
+// the engine's restored figure), one at a time and in order: each is taken under
+// s_mu and made outside it, as the step thread reports, and without this an
+// answer taken before a close could land after a newer open's report.
+static pthread_mutex_t s_report_mu = PTHREAD_MUTEX_INITIALIZER;
+
+// Says the zoom of a lens at rest from its own record; false when the lens holds no
+// such position (closed, homing, or no record taken). The record supersedes any
+// figure an earlier seed left for an open to home back to: it goes.
+static bool report_rest_zoom(void) {
+    pthread_mutex_lock(&s_report_mu);
+    pthread_mutex_lock(&s_mu);
+    const bool rest = s_run && s_state_rest && !s_home_phase;
+    const float mag = rest ? ms_lens_zoom_mag(&s_lens, s_zoom_pos) : -1.0f;
+    if (rest) s_zoom_seed_mag = -1.0f;
+    pthread_mutex_unlock(&s_mu);
+    if (rest) af_zoom_report(mag);
+    pthread_mutex_unlock(&s_report_mu);
+    return rest;
+}
+
 static bool ms_open(void) {
     pthread_mutex_lock(&s_mu);
     if (s_io) {
@@ -1434,6 +1455,11 @@ static bool ms_open(void) {
     }
     s_thread_valid = true;   // JOINABLE: ms_close joins before dlclose
     pthread_mutex_unlock(&s_mu);
+    // A lens that took its position from its own record knows its zoom now, and says
+    // so: the engine's figure is from its own file, written on another schedule, and
+    // went on standing for the lens's until the next zoom (x1.4 reported at the wide
+    // stop).
+    report_rest_zoom();
     return true;
 }
 
@@ -1521,6 +1547,9 @@ static int ms_fd(void) { return -1; }             // no UART: engine's reader st
 // when the thread is already running so a seed that arrives after open still takes.
 static bool ms_seed_zoom(float mag) {
     if (mag < MS_MAG_MIN) return false;
+    // The lens took its position from its own record, which it writes at every rest:
+    // that, not the engine's figure, is where the zoom is. Answer with it.
+    if (report_rest_zoom()) return true;
     pthread_mutex_lock(&s_mu);
     s_zoom_seed_mag = mag;
     if (s_run && s_lens_home) {
