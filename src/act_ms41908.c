@@ -213,6 +213,7 @@ static pthread_cond_t s_done = PTHREAD_COND_INITIALIZER;
 static int s_req_kind = 0;
 static int s_req_dir = 0;
 static int s_req_n = 0;
+static long s_req_rot_us = 0;   // a timed step's rotation; 0 for a step at the cadence
 static int s_req_moved = 0;
 static volatile int s_req_abort = 0;
 
@@ -468,12 +469,23 @@ static bool strobe_open(int gpio) {
     return true;
 }
 
+// How long the burst being issued turns, for a timed focus step; 0 for the cadence. Only the
+// stepping thread reads or writes it.
+static long s_timed_rot_us = 0;
+// When the last timed burst has finished turning (s_io->now_us()), 0 when none is. It is
+// started and not waited for, and counted as started: a burst written before it is done --
+// an operator's move preempting the sweep, the rest pulse after it -- would cut it short and
+// lose steps from the count. Only the stepping thread reads or writes it.
+static long long s_timed_until_us = 0;
+
 // A failed fall counts as a failed pulse too: the line stays high, and the next
 // pulse then has no edge to start a burst with.
 static bool gpio_strobe(void) {
     bool ok = write(strobe_fd, "1", 1) == 1;
     if (ok) {
-        usleep(1000);
+        // A timed burst must not sleep: a sleep ends on a 10 ms tick, a quarter of a frame.
+        // The two writes are tens of microseconds apart, which the chip takes as a pulse.
+        if (s_timed_rot_us == 0) usleep(1000);
         ok = write(strobe_fd, "0", 1) == 1;
     }
     if (!ok) log_e("ms41908: VD_FZ: %s", strerror(errno));
@@ -642,6 +654,16 @@ static int burst_cap(bool is_focus, int dir) {
 // pulse. A channel with no steps is written first, so a single-axis burst writes
 // the chip in the order libxmaf does. The done wait follows the longer burst.
 static bool move_burst(const int step[MS_AXES], const int dir[MS_AXES]) {
+    if (s_timed_until_us) {
+        long long left = s_timed_until_us - s_io->now_us();
+        if (left > 0) s_io->sleep_us((long)left);
+        s_timed_until_us = 0;
+    }
+    const long rot_us = s_timed_rot_us > 0 ? s_timed_rot_us : MS_ROT_US;
+    // A timed burst returns as soon as it is started: its caller waits for the next frame, which
+    // is longer than the rotation. Sleeping the rotation out here overran the frame, because a
+    // sleep ends on a 10 ms tick, and every other burst then missed its frame.
+    const long slot_us = s_timed_rot_us > 0 ? 0 : MS_BURST_MS * 1000L;
     int lead = -1, lead_psum = 0, lead_intct = 0;
     for (int a = 0; a < MS_AXES; a++) {
         uint8_t rgn = ch_reg(axis_ch(a));
@@ -655,7 +677,7 @@ static bool move_burst(const int step[MS_AXES], const int dir[MS_AXES]) {
         int psum = units * n;
         bool bit = (dir[a] > 0) != s_board.reverse[a];
         uint16_t ctrl = (uint16_t)(psum | CTRL_BASE | (bit ? CTRL_DIR : 0));
-        uint16_t intct = (uint16_t)ms_burst_intct(psum, s_oscin_hz, MS_ROT_US);
+        uint16_t intct = (uint16_t)ms_burst_intct(psum, s_oscin_hz, rot_us);
         uint8_t rgn = ch_reg(axis_ch(a));
         if (!duty_write(rgn, DUTY_MOVE)) return false;
         if (!intct_write(rgn, intct)) return false;
@@ -668,12 +690,13 @@ static bool move_burst(const int step[MS_AXES], const int dir[MS_AXES]) {
     if (s_io->done_clear) s_io->done_clear(ch);
     long long t0 = s_io->now_us();
     bool pulsed = s_io->strobe();
+    if (pulsed && s_timed_rot_us > 0) s_timed_until_us = t0 + rot_us;
     // The done wait is bounded by the cadence.
-    if (pulsed && s_io->done_wait && s_io->done_wait(ch, (MS_BURST_MS - 2) * 1000L))
+    if (pulsed && slot_us > 0 && s_io->done_wait && s_io->done_wait(ch, slot_us - 2000))
         oscin_note(lead_intct, lead_psum, (long)(s_io->now_us() - t0));
     // The cadence is kept after a failed pulse as well, so a held move on a GPIO that
     // keeps failing retries once a burst instead of spinning.
-    long long budget = (long long)MS_BURST_MS * 1000, spent = s_io->now_us() - t0;
+    long long budget = slot_us, spent = s_io->now_us() - t0;
     if (spent < budget) s_io->sleep_us((long)(budget - spent));
     return pulsed;
 }
@@ -1002,6 +1025,7 @@ static void *step_thread(void *arg) {
         if (s_req_kind != 0 && !s_bounce) {
             if (zoom_still_locked()) continue;
             int kind = s_req_kind, dir = s_req_dir, want = s_req_n, moved = 0;
+            long timed = kind == 1 ? s_req_rot_us : 0;
             // Do NOT clear s_req_abort here: the submitter (ms_focus_step/home) already cleared it,
             // and a stop/manual that raced in AFTER that, but before we picked the request up, has
             // set it again to preempt us -- clearing it here would drop that preemption. The loop
@@ -1023,7 +1047,9 @@ static void *step_thread(void *arg) {
                     if (burst == 0) break;               // at the soft stop this way
                 }
                 focus_burst_unlock();
+                s_timed_rot_us = timed;
                 bool ok = move_axis(MS_FOCUS, dir, burst);
+                s_timed_rot_us = 0;
                 if (ok) s_focus_last_dir = dir > 0 ? 1 : -1;
                 pthread_mutex_lock(&s_mu);
                 if (!ok) break;
@@ -1271,8 +1297,11 @@ static void ms_lens_from_config(void) {
     // backlash, though: gear slack is the gear's, a fixed number of steps whatever the travel, and
     // scaling it with a longer lensFocusSteps made af3 overshoot the crest by that much more.
     act_ms41908.focus_steps = l.focus_max;
+    int most = ms_burst_steps(s_board.units[MS_FOCUS]);
+    act_ms41908.focus_step_timed_max = most < MS_FOCUS_FAR_BURST ? most : MS_FOCUS_FAR_BURST;
     int backlash = setting_int(&SET_LENS_FOCUS_BACKLASH);
     act_ms41908.focus_backlash_steps = backlash > 0 ? backlash : MS_FOCUS_BACKLASH;
+    act_ms41908.focus_sweep_lag_x100 = setting_int(&SET_LENS_SWEEP_LAG);
     act_ms41908.own_focus = !s_board.autofocus;
 }
 
@@ -1327,6 +1356,7 @@ static bool ms_open(void) {
     }
     ms_lens_from_config();
     s_focus_dir = s_zoom_dir = 0;
+    s_timed_until_us = 0;
     s_focus_pos = s_zoom_pos = 0;
     s_focus_last_dir = 0;
     s_focus_run = s_zoom_run = 0;
@@ -1564,13 +1594,27 @@ static bool ms_homes_focus(void) {
 // Move up to n focus microsteps in dir; returns the microsteps the dead reckoning advanced
 // (less at a soft stop). Blocks the CALLER on s_done while the stepping thread does the SPI —
 // emit() and motion.c never wait on this.
-static int ms_focus_step(int dir, int n) {
+static int focus_step_request(int dir, int n, long rot_us);
+static int ms_focus_step(int dir, int n) { return focus_step_request(dir, n, 0); }
+static int ms_focus_expected(void) {
+    pthread_mutex_lock(&s_mu);
+    int f = s_zoom_homed ? ms_track_focus(&s_board, s_zoom_pos) : -1;
+    pthread_mutex_unlock(&s_mu);
+    return f;
+}
+static int ms_focus_step_timed(int dir, int n, long rot_us) {
+    if (n > act_ms41908.focus_step_timed_max) n = act_ms41908.focus_step_timed_max;
+    return focus_step_request(dir, n, rot_us);
+}
+
+static int focus_step_request(int dir, int n, long rot_us) {
     if (n <= 0) return 0;
     pthread_mutex_lock(&s_mu);
     while (s_home_phase && s_run) pthread_cond_wait(&s_done, &s_mu);   // homing first
     if (!s_io || !s_run) { pthread_mutex_unlock(&s_mu); return 0; }
     s_req_dir = dir < 0 ? -1 : 1;
     s_req_n = n;
+    s_req_rot_us = rot_us;
     s_req_abort = 0;
     s_req_kind = 1;
     pthread_cond_signal(&s_cv);
@@ -1675,6 +1719,8 @@ Actuator act_ms41908 = {
     .focus_steps = MS_FOCUS_MAX,
     .focus_backlash_steps = MS_FOCUS_BACKLASH,
     .focus_step = ms_focus_step,
+    .focus_step_timed = ms_focus_step_timed,
+    .focus_expected = ms_focus_expected,
     .focus_home = ms_focus_home,
     .focus_pos = ms_focus_position,
     .focus_last_dir = ms_focus_last_dir,

@@ -210,6 +210,13 @@ void sdk_set_zoom_mag_restored(float mag);
 bool sdk_get_focus_zones(
     unsigned short *out, unsigned cap, unsigned *rows, unsigned *cols);
 
+// Block until the sensor's next frame starts, or `timeout_ms` passes (false
+// then, and on a backend with no frame clock). With it a search can move the
+// lens once a frame and read sdk_get_focus_zones() for every frame while it
+// moves. Reference this WEAKLY, as with sdk_set_zoom_mag_restored(): a core
+// that predates it must still load a plugin built against this header.
+bool sdk_wait_frame(unsigned timeout_ms);
+
 // Pan, tilt, zoom or focus motion as it happens at the motor, so the core can
 // follow a moving picture (the encoder and ISP settle differently while the view
 // moves) and hold motion detection back while the camera changes its own

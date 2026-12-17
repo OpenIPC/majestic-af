@@ -28,6 +28,8 @@ add_library(majestic-af SHARED
     src/engine.c
     src/af2.c
     src/af3.c
+    src/afsweep.c
+    src/frame.c
     src/af_algorithm.c
     src/af_blind_seek.c
     src/actuator.c
@@ -113,6 +115,11 @@ if(NOT CMAKE_CROSSCOMPILING)
     target_include_directories(af3_model_test PRIVATE include tests)
     target_link_libraries(af3_model_test m)
     add_test(NAME af3_model COMMAND af3_model_test)
+
+    # The frame-clocked sweep against a stepper with gear slack and a statistic that lags the lens.
+    add_executable(afsweep_model_test tests/afsweep_model.c src/afsweep.c)
+    target_include_directories(afsweep_model_test PRIVATE include tests)
+    add_test(NAME afsweep_model COMMAND afsweep_model_test)
 
     # Wire frames. proto.c is pure — no HAL seams, no port — so the bytes this
     # plugin puts on the UART can be checked against the frames the btzoom
@@ -260,7 +267,7 @@ if(NOT CMAKE_CROSSCOMPILING)
     # the kernel's boot id are redirected into the build tree the same way the
     # offline model overrides af2's timing constants.
     add_executable(engine_state_test
-        tests/engine_main.c tests/engine_state.c src/engine.c src/af2.c src/af3.c
+        tests/engine_main.c tests/engine_state.c src/engine.c src/af2.c src/af3.c src/afsweep.c
         src/af_algorithm.c src/af_blind_seek.c src/proto.c src/settings.c)
     target_include_directories(engine_state_test PRIVATE include tests)
     target_compile_definitions(engine_state_test PRIVATE

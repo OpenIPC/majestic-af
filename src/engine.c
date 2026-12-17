@@ -55,6 +55,8 @@
                                        // sdk_set_zoom_mag, config_get_*
 #include <majestic/log.h>
 
+#include "afsweep.h"
+#include "frame.h"
 #include "motion.h"
 #include "proto.h"
 #include "settings.h"
@@ -144,6 +146,8 @@ static float af_last_mag = -1.0f;
 // Last step-lens (af3) pass's peak focus value, so a warm re-AF can tell "still in focus, hold" from
 // "defocused, search" without moving the lens off a razor-thin crest. 0 = no trusted focus yet.
 static unsigned af3_last_peak = 0;
+// The same for a sweep, in frame_fv's scale.
+static unsigned sweep_last_fv = 0;
 
 // The after-zoom booking lives HERE, under af_mu, rather than beside the
 // motion state it is timed from. It has to: motion.c would have to drop its
@@ -892,6 +896,21 @@ static unsigned af_io_fv(void *ctx) {
     unsigned v;
     return sdk_get_focus_value(&v) ? v : 0;
 }
+// afsweep's hooks: the frame clock, the per-frame statistic and one timed burst. A burst turns
+// for ptz.lensSweepTurn of the frame, as the sweep's lag was measured with, at
+// ptz.lensSweepStepHz, the rate the focus motor keeps count at (Reolink E340: 75 %, 400).
+static long af_sweep_rot_us;
+static bool af_io_wait_frame(void *ctx) { (void)ctx; return frame_wait(); }
+static bool af_io_frame_fv(void *ctx, unsigned *v) { (void)ctx; return frame_fv(v); }
+static int af_io_step_timed(void *ctx, int dir, int n) {
+    (void)ctx;
+    int moved = motion_focus_step_timed(dir, n, af_sweep_rot_us);
+    if (moved < 0) {
+        af_preempt_always();
+        return 0;
+    }
+    return moved;
+}
 static long af_io_now(void *ctx) {
     (void)ctx;
     return now_ms();
@@ -1328,7 +1347,9 @@ static void af_run_one_pass(bool settle) {
     }
 
     unsigned before = 0;
-    if (!fv_sample(&before)) {
+    // A lens the sweep can run on reads its start without fv_sample's sleeps.
+    bool clocked = motion_focus_timed_max() > 0 && motion_focus_sweep_lag() > 0 && frame_ready();
+    if (clocked ? !sdk_get_focus_value(&before) : !fv_sample(&before)) {
         af_set_result("failed: no focus statistic");
         goto out;
     }
@@ -1364,11 +1385,125 @@ static void af_run_one_pass(bool settle) {
             // Homing failed (the SPI lens is not answering). Without an anchor a later stationary
             // reading could still pass the checks and publish a guessed, unanchored position.
             af_focus_pos = -1;
-            af3_last_peak = 0;
+            af3_last_peak = sweep_last_fv = 0;
             af_focus_invalidate();
             af_set_result("failed: lens does not respond");
             if (trf) fclose(trf);
             goto out;
+        }
+        // With a frame clock and a timed step, one sweep read every frame.
+        long step_budget_ms = AF_TOTAL_BUDGET_MS;
+        int per_frame = motion_focus_timed_max();
+        if (clocked && per_frame > 0) {
+            // 4 in sdk_get_focus_value's scale: with the ISP profile's noise threshold above
+            // the whole picture the statistic reads 0 to 2 at every focus position. frame_fv is
+            // the zone grid, which reads 256 times sdk_get_focus_value over the same window on
+            // the Novatek cores that have a frame clock, as GET /api/v1/isp/af-zones.json shows.
+            const unsigned min_peak = 4 << 8;
+            unsigned start_fv = 0;
+            frame_fv(&start_fv);
+            // Two frames give the frame period, and a reading to hold on.
+            unsigned long sum = 0;
+            int n = 0;
+            for (unsigned v = 0; n < 2 && !af_cancel && frame_wait() && frame_fv(&v); n++) sum += v;
+            long period = n == 2 ? frame_period_us() : 0;
+            af_sweep_rot_us = period * setting_int(&SET_LENS_SWEEP_TURN) / 100;
+            long fit = (af_sweep_rot_us * setting_int(&SET_LENS_SWEEP_STEP_HZ) + 500000) / 1000000;
+            if (fit < per_frame) per_frame = (int)fit;
+            // Still as sharp as the last pass left it: hold, as af3 does.
+            if (warm && sweep_last_fv >= min_peak) {
+                if (n == 2 && sum / 2 >= sweep_last_fv - sweep_last_fv / 10) {
+                    if (trf) fclose(trf);
+                    snprintf(line, sizeof(line),
+                             "done fv=%lu peak=%u start=%u mag=%.1f pos=%d sweep held",
+                             sum / 2, sweep_last_fv, start_fv, (double)mag_now, motion_focus_pos());
+                    af_set_result(line);
+                    log_i("autofocus: %s", line);
+                    goto out;
+                }
+            }
+            AfSweepIO ios = {.step = af_io_step_timed, .wait_frame = af_io_wait_frame,
+                             .fv = af_io_frame_fv, .now_ms = af_io_now, .ctx = NULL};
+            // Toward where the zoom's tracking table has focus, when the lens has one.
+            int expected = motion_focus_expected();
+            AfSweepParams ps = {.per_frame = per_frame,
+                                .lag_x100 = motion_focus_sweep_lag(),
+                                .first_dir = expected >= 0 && motion_focus_pos() > expected ? -1 : 1,
+                                .min_peak = min_peak,
+                                .slack = (int)f_backlash,
+                                .slack_run = (int)f_backlash + 10,
+                                // every pass ends arriving the same way, so a position means
+                                // the same place from one pass to the next
+                                .land_dir = 1,
+                                .budget_ms = AF_TOTAL_BUDGET_MS,
+                                .cancel = &af_cancel,
+                                .trace = trf ? af_trace : NULL,
+                                .trace_ctx = trf};
+            long t_sweep = now_ms();
+            // Under 3 steps a frame the frame rate is too high for this motor, or not known.
+            if (per_frame >= 3) {
+                afsweep_run(&ios, &ps);
+                // A timed burst is started and not waited for: the sweep's next frame is what
+                // waits it out. One that ended on a step -- out of time, preempted -- leaves the
+                // last burst turning, and a stepped move or an operator's started now would cut
+                // it short and lose its steps from the count. A frame outlasts any burst.
+                frame_wait();
+            }
+            if (af_cancel) {
+                if (trf) fclose(trf);
+                af_focus_pos = -1;
+                af_focus_invalidate();
+                af_set_result("preempted");
+                goto out;
+            }
+            if (ps.out_found) {
+                if (trf) fclose(trf);
+                unsigned now_fv = 0;
+                sdk_get_focus_value(&now_fv);
+                af_focus_pos = motion_focus_pos();
+                af_focus_dir = motion_focus_last_dir();
+                af3_last_peak = now_fv;
+                sweep_last_fv = ps.out_settled;
+                af_last_mag = mag_now;
+                af_focus_publish(af_focus_pos, af_last_mag, af_focus_dir);
+                // All three in frame_fv's scale: sdk_get_focus_value keeps 8 fewer bits, and in
+                // low light its peak is a few counts.
+                snprintf(line, sizeof(line),
+                         "done fv=%u peak=%u start=%u mag=%.1f pos=%ld sweep frames=%d ms=%ld",
+                         ps.out_settled, ps.out_peak, start_fv, (double)mag_now, af_focus_pos,
+                         ps.out_frames, now_ms() - t_sweep);
+                af_set_result(line);
+                log_i("autofocus: %s", line);
+                goto out;
+            }
+            if (ps.out_swept) {
+                // The whole travel read no peak, and the stepped search reads the same statistic.
+                if (trf) fclose(trf);
+                af_focus_pos = -1;
+                af3_last_peak = sweep_last_fv = 0;
+                af_focus_invalidate();
+                snprintf(line, sizeof(line),
+                         "failed: no focus peak; focus left where it was (mag=%.1f frames=%d)",
+                         (double)mag_now, ps.out_frames);
+                af_set_result(line);
+                log_i("autofocus: %s", line);
+                goto out;
+            }
+            // What the sweep spent is out of the pass's budget, not on top of it: with none left
+            // the pass ends here. Never 0 to af3, which takes that for its own default.
+            step_budget_ms -= now_ms() - t_sweep;
+            if (step_budget_ms < 1000) {
+                if (trf) fclose(trf);
+                af_focus_pos = -1;
+                af3_last_peak = sweep_last_fv = 0;
+                af_focus_invalidate();
+                snprintf(line, sizeof(line), "failed: out of time (mag=%.1f frames=%d)",
+                         (double)mag_now, ps.out_frames);
+                af_set_result(line);
+                log_i("autofocus: %s", line);
+                goto out;
+            }
+            log_i("autofocus: the sweep did not finish (%d frames); stepping instead", ps.out_frames);
         }
         Af3IO io3 = {.step = af_io_step, .fv = af_io_fv, .now_ms = af_io_now,
                      .sleep_ms = af_io_sleep, .ctx = NULL};
@@ -1377,7 +1512,7 @@ static void af_run_one_pass(bool settle) {
                         .frame_ms = AF_FRAME_MS,
                         .settle_frames = AF_SETTLE_FRAMES,
                         .fv_samples = 5,
-                        .budget_ms = AF_TOTAL_BUDGET_MS,
+                        .budget_ms = step_budget_ms,
                         .cancel = &af_cancel,
                         .in_pos = motion_focus_pos(),
                         .in_dir = motion_focus_last_dir(),
@@ -1406,7 +1541,7 @@ static void af_run_one_pass(bool settle) {
         unsigned peak3 = p3.out_peak_seen;
         if (peak3 == 0) {
             af_focus_pos = -1;
-            af3_last_peak = 0;
+            af3_last_peak = sweep_last_fv = 0;
             af_focus_invalidate();
             af_set_result("failed: lens does not respond");
             goto out;
@@ -1416,7 +1551,7 @@ static void af_run_one_pass(bool settle) {
         // a fixed floor must NOT be published as focused on the strength of that absolute value.
         if (!p3.out_found_crest) {
             af_focus_pos = -1;
-            af3_last_peak = 0;
+            af3_last_peak = sweep_last_fv = 0;
             af_focus_invalidate();
             // af3 has still parked the lens on the sharpest point it measured, which on a
             // low-contrast scene at long focal length (the 20x dome at x20, #2385) is visibly the
@@ -1776,7 +1911,7 @@ void af_note_manual_focus(void) {
     // The hand move left the image at an unknown sharpness, so the last pass's peak can no longer
     // vouch that we are focused: drop it, or a step-lens re-AF could take the no-motion warm-hold
     // path and republish "focused" without actually searching.
-    af3_last_peak = 0;
+    af3_last_peak = sweep_last_fv = 0;
     af_restart_pending = false;
     af_book_at = 0;
     if (af_running_flag) {
@@ -1874,7 +2009,7 @@ const char *af_book_daynight(void) {
     }
     pthread_mutex_lock(&af_mu);
     af_book_at = now_ms() + AF_DAYNIGHT_MS;
-    af3_last_peak = 0;
+    af3_last_peak = sweep_last_fv = 0;
     pthread_mutex_unlock(&af_mu);
     log_i("autofocus: day/night switched; refocusing in %d s", AF_DAYNIGHT_MS / 1000);
     return "booked";
