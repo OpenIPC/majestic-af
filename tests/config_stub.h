@@ -1,6 +1,6 @@
 // majestic.yaml for a test: the core's config_get_* over a table the test fills.
-// A key the test did not set answers what the core answers for it -- the
-// default the plugin declared (settings.c) -- and an undeclared one 0/NULL.
+// A key the test did not set answers what the core answers for a key the file
+// does not hold: NULL, 0 and false -- not the default it was declared with.
 
 #ifndef MAJESTIC_AF_TEST_CONFIG_STUB_H
 #define MAJESTIC_AF_TEST_CONFIG_STUB_H

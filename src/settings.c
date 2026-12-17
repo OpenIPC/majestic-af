@@ -25,16 +25,24 @@ const char *setting_string_of(const Setting *s, const char *v) {
     return s->def_str ? s->def_str : "";
 }
 
+// Whether majestic.yaml holds the key at all. The plugin reads its settings as it
+// loads, and at those reads the core answered a key the file does not hold with
+// NULL here, and with false or 0 from config_get_boolean and config_get_int --
+// not with the default the key is declared with. So the default is applied here:
+// lensAutofocus, headRestore and the other keys that default to true read false
+// while unset, and an unset ramp read 0.
+static bool held(const Setting *s) {
+    return config_get_string("ptz", s->key) != NULL;
+}
+
 bool setting_bool(const Setting *s) {
-    return config_get_boolean("ptz", s->key);
+    return held(s) ? config_get_boolean("ptz", s->key) : s->def != 0;
 }
 
 // A value the owner wrote that is outside the key's range is not used, and
 // that is said: once per key and value, since some keys are read on every
-// retry of an open. Only a value majestic.yaml holds: for a key it does not
-// hold (a core that never declared it), config_get_string answers NULL and
-// config_get_int a 0, -1 or INT_MIN that is nobody's.
-#define SETTINGS_TRACKED 64
+// retry of an open.
+#define SETTINGS_TRACKED 128
 static pthread_mutex_t warn_mu = PTHREAD_MUTEX_INITIALIZER;
 static const Setting *warned_key[SETTINGS_TRACKED];
 static int warned_value[SETTINGS_TRACKED];
@@ -57,9 +65,12 @@ static void warn_out_of_range(const Setting *s, int v) {
 }
 
 int setting_int(const Setting *s) {
+    if (!held(s)) {
+        return s->def;
+    }
     int v = config_get_int("ptz", s->key);
     int r = setting_int_of(s, v);
-    if (r != v && config_get_string("ptz", s->key)) {
+    if (r != v) {
         warn_out_of_range(s, v);
     }
     return r;

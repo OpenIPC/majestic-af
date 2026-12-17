@@ -636,6 +636,39 @@ TEST rewired_lens_homes_again(void) {
     PASS();
 }
 
+// A lens that starts from its own record says what magnification that is, at
+// open and in answer to the engine's restored figure: the engine's file is its
+// own, written on another schedule, and stood for the lens's until the next zoom
+// (x1.4 reported with the lens at the wide stop).
+TEST a_lens_from_its_record_reports_its_own_zoom(void) {
+    open_board();
+    ASSERT(ACT.open());
+    wait_idle();
+    ASSERT(ACT.emit(PTZ_TELE, 0));
+    msleep(30);
+    ASSERT(ACT.emit(PTZ_STOP, 0));
+    wait_idle();
+    ACT.close();
+    write_conf(BOARD);   // the lens record stays
+    t_mag = -1.0f;
+    log_clear();
+    ASSERT(ACT.open());
+    wait_idle();
+    ASSERT(logged("where the last run left it"));
+    MsLens l = MS_LENS_DEFAULT;
+    l.zoom_max = 1044;
+    l.mag_max = 2.9f;
+    l.zoom_reversed = true;
+    const int zoom = fake_pos(0) / 16;
+    const float own = ms_lens_zoom_mag(&l, zoom);
+    ASSERT_IN_RANGE(own, t_mag, 0.001f);
+    t_mag = -1.0f;
+    ASSERT(ACT.seed_mag(2.5f));   // the engine's figure, from its own file
+    ASSERT_IN_RANGE(own, t_mag, 0.001f);
+    ASSERT_EQ(zoom * 16, fake_pos(0));   // and the lens stays where it is
+    PASS();
+}
+
 // Focus homed by a pass stays on its stop: no zoom has moved, so there is nothing
 // for tracking to follow, and the pass steps from where it homed.
 TEST focus_homed_by_a_pass_stays_put(void) {
@@ -923,6 +956,7 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(full_track_table_loads);
     RUN_TEST(failed_pulse_is_not_counted);
     RUN_TEST(rewired_lens_homes_again);
+    RUN_TEST(a_lens_from_its_record_reports_its_own_zoom);
     RUN_TEST(focus_homed_by_a_pass_stays_put);
     RUN_TEST(held_focus_at_its_stop_is_not_tracked);
     RUN_TEST(saved_focus_at_zero_is_kept);

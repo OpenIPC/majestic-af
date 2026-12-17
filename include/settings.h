@@ -59,10 +59,10 @@ extern const Setting SET_LENS_STOP_CLEAR, SET_LENS_WAIT_STREAM, SET_LENS_AUTOFOC
 extern const Setting SET_LENS_ZOOM_OVERSHOOT, SET_LENS_TRACK, SET_LENS_FOCUS_BACKLASH;
 extern const Setting SET_LENS_SWEEP_LAG, SET_LENS_SWEEP_STEP_HZ, SET_LENS_SWEEP_TURN;
 
-// The value majestic.yaml holds. An integer outside the setting's range, and an
-// empty or missing string, read as the default: a core that never declared the
-// key (one that predates the "schema" command) answers 0, -1 or INT_MIN for an
-// integer and NULL for a string.
+// The value majestic.yaml holds, or the setting's default where it holds none:
+// the core answers a key the file does not hold with false, 0 or NULL, not with
+// the declared default. An integer outside the setting's range, and an empty
+// string, read as the default too.
 bool setting_bool(const Setting *s);
 int setting_int(const Setting *s);
 float setting_number(const Setting *s);   // a NUMBER, which may have a fraction

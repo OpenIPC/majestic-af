@@ -1433,7 +1433,13 @@ static bool ms_open(void) {
         return false;
     }
     s_thread_valid = true;   // JOINABLE: ms_close joins before dlclose
+    // A lens that took its position from its own record knows its zoom now, and says
+    // so: the engine's figure is from its own file, written on another schedule, and
+    // went on standing for the lens's until the next zoom (x1.4 reported at the wide
+    // stop). Outside s_mu, as the step thread reports.
+    const float rest_mag = s_state_rest ? ms_lens_zoom_mag(&s_lens, s_zoom_pos) : -1.0f;
     pthread_mutex_unlock(&s_mu);
+    if (rest_mag >= MS_MAG_MIN) af_zoom_report(rest_mag);
     return true;
 }
 
@@ -1522,6 +1528,15 @@ static int ms_fd(void) { return -1; }             // no UART: engine's reader st
 static bool ms_seed_zoom(float mag) {
     if (mag < MS_MAG_MIN) return false;
     pthread_mutex_lock(&s_mu);
+    if (s_run && s_state_rest && !s_home_phase) {
+        // The lens took its position from its own record, which it writes at every
+        // rest: that, not the engine's figure, is where the zoom is. Answer with it,
+        // and keep nothing of the figure for a later open, which reads the record.
+        const float own = ms_lens_zoom_mag(&s_lens, s_zoom_pos);
+        pthread_mutex_unlock(&s_mu);
+        af_zoom_report(own);
+        return true;
+    }
     s_zoom_seed_mag = mag;
     if (s_run && s_lens_home) {
         // Homing finds the origin itself: a saved figure is only where to take the
