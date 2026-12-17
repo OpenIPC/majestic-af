@@ -1271,6 +1271,8 @@ static void ms_lens_from_config(void) {
     // backlash, though: gear slack is the gear's, a fixed number of steps whatever the travel, and
     // scaling it with a longer lensFocusSteps made af3 overshoot the crest by that much more.
     act_ms41908.focus_steps = l.focus_max;
+    int backlash = setting_int(&SET_LENS_FOCUS_BACKLASH);
+    act_ms41908.focus_backlash_steps = backlash > 0 ? backlash : MS_FOCUS_BACKLASH;
     act_ms41908.own_focus = !s_board.autofocus;
 }
 
@@ -1671,7 +1673,7 @@ Actuator act_ms41908 = {
     // the timed placeholder converted to steps (MS_BACKLASH_MS of the MS_TRAVEL_MS travel); it
     // only sizes af3's slack-priming move, and af3's landing is FV-guided, so a rough value is fine.
     .focus_steps = MS_FOCUS_MAX,
-    .focus_backlash_steps = (MS_FOCUS_MAX * MS_BACKLASH_MS) / MS_TRAVEL_MS,
+    .focus_backlash_steps = MS_FOCUS_BACKLASH,
     .focus_step = ms_focus_step,
     .focus_home = ms_focus_home,
     .focus_pos = ms_focus_position,

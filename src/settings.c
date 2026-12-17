@@ -208,6 +208,10 @@ const Setting SET_LENS_ZOOM_OVERSHOOT = INT("lensZoomOvershoot", 0, 0, 1000, "st
     "Lens zoom-out overshoot", "MS41908 lens only: steps a zoom-out runs past where it stops "
     "and comes back, to take up the zoom gear's slack. 0: off.");
 
+const Setting SET_LENS_FOCUS_BACKLASH = INT("lensFocusBacklash", 0, 0, 1000, "steps",
+    "Lens focus backlash", "MS41908 lens only: steps of slack in the focus gear on a reversal, "
+    "which autofocus takes up when it lands. 0: the built-in estimate.");
+
 const Setting SET_LENS_TRACK = STRING("lensTrack", "", NULL, "Lens focus tracking",
     "MS41908 lens only: focus for zoom positions, zoom:focus,... in steps from the home "
     "stops, zoom ascending. Focus follows the zoom along it. Empty: none.");
@@ -398,6 +402,7 @@ const Setting *const settings_all[] = {
     &SET_LENS_AUTOFOCUS,
     &SET_LENS_ZOOM_OVERSHOOT,
     &SET_LENS_TRACK,
+    &SET_LENS_FOCUS_BACKLASH,
     &SET_AF_ALGORITHM,
     &SET_AF_FAST,
     &SET_AF_SNAPSHOTS,

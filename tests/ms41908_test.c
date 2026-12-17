@@ -515,6 +515,22 @@ TEST a_zoom_ratio_under_2x_is_a_lens(void) {
     PASS();
 }
 
+// The focus gear's slack is the board's when it gives one, and the built-in
+// estimate when it does not -- including after a board that gave one.
+TEST focus_backlash_is_the_boards_while_it_gives_one(void) {
+    open_board();
+    cfg_set("lensFocusBacklash", "17");
+    ASSERT(ACT.open());
+    wait_idle();
+    ASSERT_EQ(17, ACT.focus_backlash_steps);
+    ACT.close();
+    open_board();
+    ASSERT(ACT.open());
+    wait_idle();
+    ASSERT_EQ(MS_FOCUS_BACKLASH, ACT.focus_backlash_steps);
+    PASS();
+}
+
 TEST full_track_table_loads(void) {
     char text[2048];
     size_t at = (size_t)snprintf(text, sizeof text, "%s", BOARD);
@@ -861,6 +877,7 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(manual_focus_is_kept_through_a_zoom_and_stops_hold);
     RUN_TEST(reopened_lens_stays_where_it_was);
     RUN_TEST(a_zoom_ratio_under_2x_is_a_lens);
+    RUN_TEST(focus_backlash_is_the_boards_while_it_gives_one);
     RUN_TEST(full_track_table_loads);
     RUN_TEST(failed_pulse_is_not_counted);
     RUN_TEST(rewired_lens_homes_again);

@@ -282,6 +282,7 @@ the backend was written for.
 | `lensWaitStream` | true | hold every move until the focus statistic reads |
 | `lensAutofocus` | true | off: book no autofocus pass after a zoom (`/autofocus` still runs one) |
 | `lensTrack` | empty | zoom-to-focus table, `zoom:focus,...` in steps from the home stops, zoom ascending |
+| `lensFocusBacklash` | 0 | steps of slack in the focus gear on a reversal, which autofocus takes up when it lands; 0 is the built-in estimate (80) |
 | `lensZoomOvershoot` | 0 | steps a zoom-out is carried on past where it stops and brought back, to take up the zoom gear's slack; 0 is off |
 
 With a `lensTrack` table, focus follows every zoom along the table (straight lines
