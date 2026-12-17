@@ -13,6 +13,7 @@
 // network (an SBC or a serial server copying the bytes onto the pair).
 
 #include "actuator.h"
+#include "settings.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -485,8 +486,8 @@ static bool uart_open(void) {
     // lens, as actuator_select resolves it, and keeps its fallback protocol
     // whatever ptz.head says.
     if (actuator_names_other(name)) {
-        head_port = config_get_string("ptz", "headPort");
-        const char *head = config_get_string("ptz", "head");
+        head_port = setting_string(&SET_HEAD_PORT);
+        const char *head = setting_string(&SET_HEAD);
         if (head && *head && !strcmp(head, ptz_proto_name(ptz_proto(head)))) {
             name = head;
         }
@@ -502,7 +503,7 @@ static bool uart_open(void) {
     // VISCA block at 9600 beside a Pelco-D base at 2400. Unset (0, or a
     // core's -1 / INT_MIN), it is ptz.baud.
     if (port == head_port) {
-        int hb = config_get_int("ptz", "headBaud");
+        int hb = setting_int(&SET_HEAD_BAUD);
         if (hb > 0) {
             speed = hb;
         }
@@ -582,7 +583,7 @@ static bool uart_open(void) {
     // cannot send: every frame would go nowhere while reporting success. Not
     // open, then, and said once, as motion.c retries an open for as long as the
     // camera is up.
-    int dir_pin = config_get_int("ptz", "rs485Pin");
+    int dir_pin = setting_int(&SET_RS485_PIN);
     if (dir_pin >= 0) {
         int dir = dir_open(dir_pin);
         if (dir < 0) {

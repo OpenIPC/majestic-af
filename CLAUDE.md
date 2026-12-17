@@ -42,6 +42,8 @@ the copy in majestic in the same breath.
 
 ## Layout
 
+- `src/settings.c` + `include/settings.h` — the plugin's own ptz keys of majestic.yaml,
+  one table that `src/schema.c` declares to the core and the plugin reads back.
 - `src/plugin.c` — the thin adapter from the two-token command ABI to the engine.
   Opens the port and starts the magnification reader in a constructor at load.
 - `src/proto.c` — the Pelco wire: one frame builder and two protocol descriptors.
@@ -228,15 +230,24 @@ settings page offers). A verb still goes in `VERB[]`/`proto.c` and
 core asks the plugin for its settings (`af_plugin_call("schema", "")`, answered by
 `src/schema.c`) and declares what it is told, so the new name is choosable in the
 WebUI and accepted by the setter. A setting of the plugin's own goes the same way —
-add it to what `schema_write` emits, with a type, a default and a title; the ABI
-header lists what the core accepts. A core that predates the command keeps its own
-built-in list, so there a new backend is reachable only by editing majestic.yaml.
+a `Setting` in the table in `src/settings.c`, with a type, a default, a range and a
+title, read back with `setting_int`/`setting_bool`/`setting_string`. That one entry is
+both what `schema_write` declares and what the plugin reads, so the two cannot drift;
+never call `config_get_*` for a key of the plugin's own. The ABI header lists what the
+core accepts. A core that predates the command keeps its own built-in list, so there a
+new backend is reachable only by editing majestic.yaml.
+
+**`majestic.yaml` is the only configuration file.** A setting, a board's figure
+included, is a ptz key there -- never a file of the plugin's own under `/etc`. The
+board files the MS41908, gpiostep and MS32006 backends still read
+(`/etc/ms41908.conf`, `/etc/gpiostep.conf`, `/etc/ms32006.conf`) are being moved into
+`settings.c`; add nothing to them.
 
 Not every key this plugin reads is one it declares. The wire settings (`enabled`,
 `actuator`, `port`, `baud`, `address`, `pulse`, `focusMode`) are majestic's: it
 declares them with their types, ranges and titles, and seeds the first four from
 the board's U-Boot environment, so `schema_write` only adds what is genuinely the
-plugin's — the actuator list, and `head`.
+plugin's — the actuator list, and the table in `settings.c`.
 
 ## A head beside the lens (`ptz.head`)
 
