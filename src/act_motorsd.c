@@ -7,6 +7,7 @@
 //     zoom_magnification updates into engine.c via af_zoom_report().
 
 #include "actuator.h"
+#include "settings.h"
 #include "motion.h"
 
 #include <libmotors.h>
@@ -535,8 +536,8 @@ static bool md_open(void) {
     pthread_mutex_unlock(&md_mu);
     parse_initial_zoom(cmd);
 
-    int fw = config_get_int("ptz", "frameWidth");
-    int fh = config_get_int("ptz", "frameHeight");
+    int fw = setting_int(&SET_FRAME_WIDTH);
+    int fh = setting_int(&SET_FRAME_HEIGHT);
 
     pthread_mutex_lock(&md_mu);
     snprintf(md_socket, sizeof md_socket, "%s", sock);

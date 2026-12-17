@@ -11,6 +11,7 @@
 #include <majestic/log.h>
 
 #include "actuator.h"
+#include "settings.h"
 
 // Auto-stop window when the caller names none, and the bounds a caller may ask
 // for. The default is the 500 ms the btzoom scripts used for one press, so a
@@ -436,8 +437,8 @@ bool motion_start(void) {
     // The head, if this camera has one, is selected against the lens just
     // opened: a lens that pans, or one on the same transport, takes none.
     const char *why = NULL;
-    const char *head = config_get_string("ptz", "head");
-    bool own_port = actuator_head_own_port(config_get_string("ptz", "headPort"),
+    const char *head = setting_string(&SET_HEAD);
+    bool own_port = actuator_head_own_port(setting_string(&SET_HEAD_PORT),
                                            config_get_string("ptz", "port"));
     mo_head = actuator_select_head(head, mo_act, own_port, &why);
     if (why) {
@@ -445,8 +446,8 @@ bool motion_start(void) {
     }
     mo_head_open = false;
     head_open_locked();
-    mo_pan_invert = config_get_boolean("ptz", "panInvert");
-    mo_tilt_invert = config_get_boolean("ptz", "tiltInvert");
+    mo_pan_invert = setting_bool(&SET_PAN_INVERT);
+    mo_tilt_invert = setting_bool(&SET_TILT_INVERT);
 
     mo_verb = PTZ_STOP;
     mo_idle_since = now_ms();
@@ -950,17 +951,12 @@ static bool move(enum PtzVerb v, int ms, int pct, int steps) {
 // it takes the wire like any pan (the other motor's move stops first, a running pass is
 // abandoned), is reported moving on axis -1, and is held for ptz.presetMs (default 4 s)
 // so that nothing else claims the wire while the head travels -- ending WITHOUT a stop.
-#define MOTION_PRESET_MAX_DEFAULT 32
-#define MOTION_PRESET_MS_DEFAULT 4000
-
 int motion_preset_max(void) {
-    int n = config_get_int("ptz", "presetMax");
-    return n >= 0 && n <= 255 ? n : MOTION_PRESET_MAX_DEFAULT;
+    return setting_int(&SET_PRESET_MAX);
 }
 
 static int motion_preset_ms(void) {
-    int ms = config_get_int("ptz", "presetMs");
-    return ms >= 500 && ms <= 30000 ? ms : MOTION_PRESET_MS_DEFAULT;
+    return setting_int(&SET_PRESET_MS);
 }
 
 bool motion_preset(enum PtzPresetOp op, int n) {
@@ -1320,7 +1316,7 @@ const char *motion_describe(char *buf, size_t n) {
         } else {
             // Closed: where the next open will go -- for a head alone on the
             // line, its own port if it has one.
-            const char *hp = u == head ? config_get_string("ptz", "headPort") : NULL;
+            const char *hp = u == head ? setting_string(&SET_HEAD_PORT) : NULL;
             port = hp && *hp ? hp : config_get_string("ptz", "port");
             port = port && *port ? port : "/dev/ttyAMA0";
             baud = ptz_baud(config_get_int("ptz", "baud"));
@@ -1395,7 +1391,7 @@ const char *motion_describe(char *buf, size_t n) {
                 head->line(hport, sizeof hport, &hbaud, &haddr)) {
                 hp = hport;
             } else {
-                hp = config_get_string("ptz", "headPort");
+                hp = setting_string(&SET_HEAD_PORT);
                 haddr = ptz_addr(config_get_int("ptz", "address"), NULL);
             }
             if (hp && *hp) {

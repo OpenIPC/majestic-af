@@ -32,6 +32,7 @@ add_library(majestic-af SHARED
     src/af_blind_seek.c
     src/actuator.c
     src/schema.c
+    src/settings.c
     src/act_uart.c
     src/act_ms41908.c
     src/ms41908_calc.c
@@ -178,7 +179,7 @@ if(NOT CMAKE_CROSSCOMPILING)
     # its own (tests/ms41908_fake.c).
     add_executable(ms41908_test
         tests/ms41908_main.c tests/ms41908_test.c tests/ms41908_fake.c
-        src/act_ms41908.c src/ms41908_calc.c)
+        src/act_ms41908.c src/ms41908_calc.c src/settings.c)
     target_include_directories(ms41908_test PRIVATE include tests)
     target_compile_definitions(ms41908_test PRIVATE FILE_BASENAME="ms41908"
         MS_CONF_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-ms41908.conf"
@@ -190,7 +191,7 @@ if(NOT CMAKE_CROSSCOMPILING)
     # runs with a list of its own, and with the real one from actuator.c
     # against the core's size limit (the backends stubbed by the test).
     add_executable(schema_test
-        tests/schema_main.c tests/schema_test.c src/schema.c src/actuator.c)
+        tests/schema_main.c tests/schema_test.c src/schema.c src/settings.c src/actuator.c)
     target_include_directories(schema_test PRIVATE include tests)
     if(HAVE_ACT_MOTORSD)
         target_compile_definitions(schema_test PRIVATE HAVE_ACT_MOTORSD=1)
@@ -200,7 +201,7 @@ if(NOT CMAKE_CROSSCOMPILING)
     # motion.c's report of motion to the core for a backend that cannot see its
     # motor: the real motion.c and its watchdog thread, a fake actuator, and the
     # engine and core seams stubbed.
-    add_executable(motion_report_test tests/motion_report_test.c src/motion.c src/proto.c)
+    add_executable(motion_report_test tests/motion_report_test.c src/motion.c src/proto.c src/settings.c)
     target_include_directories(motion_report_test PRIVATE include tests)
     target_compile_definitions(motion_report_test PRIVATE FILE_BASENAME="motion")
     target_link_libraries(motion_report_test PRIVATE pthread)
@@ -215,7 +216,7 @@ if(NOT CMAKE_CROSSCOMPILING)
 
     # act_uart.c's open against a pseudo-terminal: the line it reports is the
     # one the tty was set to, and a port with no line to set is not opened.
-    add_executable(act_uart_test tests/act_uart_test.c src/act_uart.c src/actuator.c src/proto.c)
+    add_executable(act_uart_test tests/act_uart_test.c src/act_uart.c src/actuator.c src/proto.c src/settings.c)
     target_include_directories(act_uart_test PRIVATE include tests)
     target_compile_definitions(act_uart_test PRIVATE FILE_BASENAME="act_uart"
                                PTZ_GPIO_ROOT="act_uart_gpio")
@@ -227,7 +228,8 @@ if(NOT CMAKE_CROSSCOMPILING)
 
     if(HAVE_ACT_MOTORSD)
         add_executable(act_motorsd_test
-            tests/act_motorsd_test.c src/act_motorsd.c src/proto.c ${LIBMOTORS_DIR}/src/libmotors.c)
+            tests/act_motorsd_test.c src/act_motorsd.c src/proto.c src/settings.c
+            ${LIBMOTORS_DIR}/src/libmotors.c)
         target_include_directories(act_motorsd_test PRIVATE
             include tests ${LIBMOTORS_DIR}/include ${LOCAL_JSONC_INC} ${JSONC_INCLUDE_DIRS})
         # A test seam (ACT_MOTORSD_TEST), and a join window with room for a
@@ -245,7 +247,7 @@ if(NOT CMAKE_CROSSCOMPILING)
     # offline model overrides af2's timing constants.
     add_executable(engine_state_test
         tests/engine_main.c tests/engine_state.c src/engine.c src/af2.c src/af3.c
-        src/af_algorithm.c src/af_blind_seek.c src/proto.c)
+        src/af_algorithm.c src/af_blind_seek.c src/proto.c src/settings.c)
     target_include_directories(engine_state_test PRIVATE include tests)
     target_compile_definitions(engine_state_test PRIVATE
         FILE_BASENAME="engine"

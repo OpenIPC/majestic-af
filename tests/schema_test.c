@@ -7,6 +7,9 @@
 #include <string.h>
 
 #include "schema.h"
+#include "settings.h"
+
+#include <limits.h>
 
 // src/actuator.c's table points at the backends; the test links the
 // table, not the drivers.
@@ -20,6 +23,20 @@ const Actuator act_visca = {.name = "visca"};
 const Actuator act_motorsd = {.name = "motorsd"};
 #endif
 const Actuator act_ms32006 = {.name = "ms32006"};
+
+// The core's config, for settings.c's readers: one key at a time.
+static const char *cfg_key, *cfg_str;
+static int cfg_int;
+static bool cfg_bool;
+const char *config_get_string(const char *path, const char *key) {
+    return !strcmp(path, "ptz") && cfg_key && !strcmp(key, cfg_key) ? cfg_str : NULL;
+}
+int config_get_int(const char *path, const char *key) {
+    return !strcmp(path, "ptz") && cfg_key && !strcmp(key, cfg_key) ? cfg_int : 0;
+}
+bool config_get_boolean(const char *path, const char *key) {
+    return !strcmp(path, "ptz") && cfg_key && !strcmp(key, cfg_key) && cfg_bool;
+}
 
 static const ActuatorChoice two[] = {
     {"pelco-xm", "XiongMai lens MCU (UART)"},
@@ -216,6 +233,80 @@ TEST the_head_port_is_its_own_unless_it_is_the_lens_port(void) {
     PASS();
 }
 
+
+// ---- the settings table (settings.c) -------------------------------------
+
+// Every setting is one the core can declare: a key of its own, a title, a
+// default its own reading keeps, and a line in the answer.
+TEST every_setting_is_a_whole_plugin_key(void) {
+    static char buf[SCHEMA_MAX];
+    ASSERT(schema_write(buf, sizeof buf, actuator_choice, actuator_head_choice));
+    for (unsigned i = 0; settings_all[i]; i++) {
+        const Setting *s = settings_all[i];
+        ASSERT(s->key && *s->key);
+        ASSERT(s->title && *s->title);
+        for (unsigned j = 0; j < i; j++) {
+            ASSERT(strcmp(s->key, settings_all[j]->key) != 0);
+        }
+        char line[80];
+        snprintf(line, sizeof line, "\"%s\":{\"type\":", s->key);
+        ASSERTm(s->key, strstr(buf, line) != NULL);
+        if (s->type == SETTING_INT) {
+            ASSERT(s->min <= s->max);
+            ASSERT_EQ(s->def, setting_int_of(s, s->def));
+        }
+        if (s->type == SETTING_STRING && s->choices) {
+            bool listed = false;
+            for (unsigned c = 0; s->choices(c); c++) {
+                listed = listed || !strcmp(s->choices(c)->name, s->def_str);
+            }
+            ASSERTm(s->key, listed);
+        }
+    }
+    PASS();
+}
+
+// A core that never declared a key answers 0, -1 or INT_MIN for it, and one
+// the schema should have refused can still be in the file: either reads as
+// the default. A value in range is the owner's.
+TEST an_integer_out_of_range_reads_as_the_default(void) {
+    ASSERT_EQ(32, setting_int_of(&SET_PRESET_MAX, INT_MIN));
+    ASSERT_EQ(32, setting_int_of(&SET_PRESET_MAX, 256));
+    ASSERT_EQ(0, setting_int_of(&SET_PRESET_MAX, 0));
+    ASSERT_EQ(4000, setting_int_of(&SET_PRESET_MS, 0));
+    ASSERT_EQ(-1, setting_int_of(&SET_RS485_PIN, INT_MIN));
+    ASSERT_EQ(0, setting_int_of(&SET_RS485_PIN, 0));
+    ASSERT_EQ(0, setting_int_of(&SET_HEAD_BAUD, -1));
+    ASSERT_EQ(9600, setting_int_of(&SET_HEAD_BAUD, 9600));
+    PASS();
+}
+
+TEST a_missing_or_empty_string_reads_as_the_default(void) {
+    ASSERT_STR_EQ("zoom_only", setting_string_of(&SET_AF_TRIGGER, NULL));
+    ASSERT_STR_EQ("zoom_only", setting_string_of(&SET_AF_TRIGGER, ""));
+    ASSERT_STR_EQ("ptz", setting_string_of(&SET_AF_TRIGGER, "ptz"));
+    ASSERT_STR_EQ("", setting_string_of(&SET_HEAD_PORT, NULL));
+    ASSERT_STR_EQ("none", setting_string_of(&SET_HEAD, NULL));
+    PASS();
+}
+
+// The readers ask the core for ptz.<key>, the key the answer declared.
+TEST the_readers_ask_for_the_declared_key(void) {
+    cfg_key = "presetMs";
+    cfg_int = 1500;
+    ASSERT_EQ(1500, setting_int(&SET_PRESET_MS));
+    cfg_key = "headPort";
+    cfg_str = "/dev/ttyAMA1";
+    ASSERT_STR_EQ("/dev/ttyAMA1", setting_string(&SET_HEAD_PORT));
+    cfg_key = "lensSwap";
+    cfg_bool = true;
+    ASSERT(setting_bool(&SET_LENS_SWAP));
+    ASSERT_FALSE(setting_bool(&SET_LENS_HOME));
+    cfg_key = NULL;
+    ASSERT_EQ(4000, setting_int(&SET_PRESET_MS));
+    PASS();
+}
+
 SUITE(schema_suite) {
     RUN_TEST(the_real_list_fits_and_names_every_driver);
     RUN_TEST(lists_every_choice_with_its_title);
@@ -223,6 +314,10 @@ SUITE(schema_suite) {
     RUN_TEST(an_empty_list_is_still_an_object);
     RUN_TEST(the_head_key_is_a_whole_plugin_key);
     RUN_TEST(lens_defaults_are_the_backends_constants);
+    RUN_TEST(every_setting_is_a_whole_plugin_key);
+    RUN_TEST(an_integer_out_of_range_reads_as_the_default);
+    RUN_TEST(a_missing_or_empty_string_reads_as_the_default);
+    RUN_TEST(the_readers_ask_for_the_declared_key);
     RUN_TEST(no_head_unless_one_is_named);
     RUN_TEST(a_pelco_d_head_beside_an_spi_lens);
     RUN_TEST(a_kmotor_head_beside_a_lens);

@@ -57,6 +57,7 @@
 
 #include "motion.h"
 #include "proto.h"
+#include "settings.h"
 
 // Timing budget of a pass. Guarded so the offline model harness (tests) can
 // compress a full pass into milliseconds without patching the source; the
@@ -1455,10 +1456,10 @@ static void af_run_one_pass(bool settle) {
     long backlash_ms = AF_BACKLASH_MS;
     motion_actuator_backlash(&backlash_ms);
 
-    const char *alg_cfg = config_get_string("ptz", "afAlgorithm");
+    const char *alg_cfg = setting_string(&SET_AF_ALGORITHM);
     if (af_algorithm_parse(alg_cfg) == AF_ALGORITHM_BLIND_SEEK) {
-        bool fast = config_get_boolean("ptz", "afFast");
-        bool snapshots = config_get_boolean("ptz", "afSnapshots");
+        bool fast = setting_bool(&SET_AF_FAST);
+        bool snapshots = setting_bool(&SET_AF_SNAPSHOTS);
         if (snapshots) {
             for (int c = 0; c < 6; c++) {
                 char ppath[64];
@@ -1657,7 +1658,7 @@ int af_trigger(bool settle) {
     af_restart_pending = false;
     af_running_flag = true;
     af_settle_first = settle;
-    if (af_algorithm_parse(config_get_string("ptz", "afAlgorithm")) == AF_ALGORITHM_BLIND_SEEK) {
+    if (af_algorithm_parse(setting_string(&SET_AF_ALGORITHM)) == AF_ALGORITHM_BLIND_SEEK) {
         snprintf(af_result, sizeof af_result, "running step=queued fv=0 peak=0");
     }
     pthread_mutex_unlock(&af_mu);
@@ -1813,11 +1814,7 @@ static const char *af_trigger_setting(void) {
     if (m && !strcmp(m, "manual")) {
         return "manual";
     }
-    const char *t = config_get_string("ptz", "afTrigger");
-    if (t && *t) {
-        return t;
-    }
-    return "zoom_only";
+    return setting_string(&SET_AF_TRIGGER);
 }
 
 static bool af_refocus_after_zoom(void) {

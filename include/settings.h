@@ -1,0 +1,54 @@
+// The plugin's own settings. Each is a key under ptz in majestic.yaml, the one
+// configuration file there is: no setting of this plugin lives anywhere else.
+//
+// One Setting says all there is about a key -- what the core declares from the
+// "schema" answer (schema_write), so the settings page draws it and the setter
+// takes it, and how the plugin reads it back (setting_*). The two cannot drift
+// apart: a key is added to the table in settings.c and nowhere else.
+
+#ifndef MAJESTIC_AF_SETTINGS_H
+#define MAJESTIC_AF_SETTINGS_H
+
+#include <stdbool.h>
+
+#include "actuator.h"   // ActuatorChoice: a value a string setting may take
+
+typedef enum { SETTING_BOOL, SETTING_INT, SETTING_STRING } SettingType;
+
+typedef struct Setting {
+    const char *key;     // under ptz
+    SettingType type;
+    int def;             // BOOL (0/1) and INT
+    int min, max;        // INT: a value outside them reads as the default
+    const char *def_str; // STRING
+    // STRING: the i-th value it may take, NULL past the last; NULL: any string.
+    const ActuatorChoice *(*choices)(unsigned i);
+    const char *unit;    // "x-unit", or NULL
+    const char *title;
+    const char *help;    // or NULL
+} Setting;
+
+// The plugin's settings, in the order the schema answer lists them, NULL-ended.
+extern const Setting *const settings_all[];
+
+extern const Setting SET_HEAD, SET_HEAD_PORT, SET_HEAD_BAUD;
+extern const Setting SET_PAN_INVERT, SET_TILT_INVERT, SET_RS485_PIN;
+extern const Setting SET_PRESET_MAX, SET_PRESET_MS;
+extern const Setting SET_LENS_ZOOM_STEPS, SET_LENS_FOCUS_STEPS, SET_LENS_ZOOM_MAX;
+extern const Setting SET_LENS_ZOOM_REVERSED, SET_LENS_SWAP, SET_LENS_HOME;
+extern const Setting SET_AF_ALGORITHM, SET_AF_FAST, SET_AF_SNAPSHOTS, SET_AF_TRIGGER;
+extern const Setting SET_FRAME_WIDTH, SET_FRAME_HEIGHT;
+
+// The value majestic.yaml holds. An integer outside the setting's range, and an
+// empty or missing string, read as the default: a core that never declared the
+// key (one that predates the "schema" command) answers 0, -1 or INT_MIN for an
+// integer and NULL for a string.
+bool setting_bool(const Setting *s);
+int setting_int(const Setting *s);
+const char *setting_string(const Setting *s);   // never NULL
+
+// The same rules, on a value already read: pure, for the tests.
+int setting_int_of(const Setting *s, int v);
+const char *setting_string_of(const Setting *s, const char *v);
+
+#endif

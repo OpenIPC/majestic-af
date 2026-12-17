@@ -35,6 +35,7 @@
 #include "act_ms41908.h"
 #include "actuator.h"
 #include "motion.h"
+#include "settings.h"
 
 #include <majestic/af_plugin_abi.h>
 
@@ -1248,13 +1249,6 @@ static void *step_thread(void *arg) {
 
 // ---- vtable ops ------------------------------------------------------------
 
-// The lens from ptz.lens*, each figure kept only inside a range a lens can
-// have: a value the schema should have refused leaves that one at the LH13's.
-static int lens_int(const char *key, int lo, int hi, int def) {
-    int v = config_get_int("ptz", key);
-    return v >= lo && v <= hi ? v : def;
-}
-
 // The WebUI still shows a ptz.lens* setting the board file decides. Said at every
 // open for each one whose value the file overrides, so an owner who changes the
 // setting and sees nothing happen can find out why. majestic holds a setting nobody
@@ -1266,32 +1260,32 @@ static void board_overrides(const char *setting, const char *key, const char *bo
           setting, ignored);
 }
 
-static void board_overrides_int(const char *setting, const char *key, int board, int def,
-                                int lo, int hi) {
-    int v = config_get_int("ptz", setting);
-    if (v < lo || v > hi || v == def || v == board) return;
+// A value outside the setting's range reads as its default (setting_int), so
+// it is never said.
+static void board_overrides_int(const Setting *setting, const char *key, int board) {
+    int v = setting_int(setting);
+    if (v == setting->def || v == board) return;
     char b[16], s[16];
     snprintf(b, sizeof b, "%d", board);
     snprintf(s, sizeof s, "%d", v);
-    board_overrides(setting, key, b, s);
+    board_overrides(setting->key, key, b, s);
 }
 
-static void board_overrides_bool(const char *setting, const char *key, const char *board_val,
-                                 bool board, bool def) {
-    bool v = config_get_boolean("ptz", setting);
-    if (v != def && v != board) board_overrides(setting, key, board_val, v ? "true" : "false");
+static void board_overrides_bool(const Setting *setting, const char *key, const char *board_val,
+                                 bool board) {
+    bool v = setting_bool(setting);
+    if (v != (setting->def != 0) && v != board)
+        board_overrides(setting->key, key, board_val, v ? "true" : "false");
 }
 
 static void ms_board_overrides(const MsBoard *b) {
     if (b->travel[MS_ZOOM] > 0)
-        board_overrides_int("lensZoomSteps", "zoom_travel", b->travel[MS_ZOOM], MS_ZOOM_MAX,
-                            200, 20000);
+        board_overrides_int(&SET_LENS_ZOOM_STEPS, "zoom_travel", b->travel[MS_ZOOM]);
     if (b->travel[MS_FOCUS] > 0)
-        board_overrides_int("lensFocusSteps", "focus_travel", b->travel[MS_FOCUS], MS_FOCUS_MAX,
-                            200, 20000);
+        board_overrides_int(&SET_LENS_FOCUS_STEPS, "focus_travel", b->travel[MS_FOCUS]);
     if (b->zoom_mag > 0) {
-        int v = config_get_int("ptz", "lensZoomMax");
-        if (v >= 2 && v <= 60 && v != (int)MS_MAG_MAX && (float)v != b->zoom_mag) {
+        int v = setting_int(&SET_LENS_ZOOM_MAX);
+        if (v != SET_LENS_ZOOM_MAX.def && (float)v != b->zoom_mag) {
             char m[16], s[16];
             snprintf(m, sizeof m, "%.2f", b->zoom_mag);
             snprintf(s, sizeof s, "%d", v);
@@ -1299,12 +1293,12 @@ static void ms_board_overrides(const MsBoard *b) {
         }
     }
     if (b->zoom_home_wide >= 0)
-        board_overrides_bool("lensZoomReversed", "zoom_home",
-                             b->zoom_home_wide ? "wide" : "tele", b->zoom_home_wide != 0, false);
+        board_overrides_bool(&SET_LENS_ZOOM_REVERSED, "zoom_home",
+                             b->zoom_home_wide ? "wide" : "tele", b->zoom_home_wide != 0);
     if (b->swap >= 0)
-        board_overrides_bool("lensSwap", "swap", b->swap ? "1" : "0", b->swap != 0, false);
+        board_overrides_bool(&SET_LENS_SWAP, "swap", b->swap ? "1" : "0", b->swap != 0);
     if (b->home >= 0)
-        board_overrides_bool("lensHome", "home", b->home ? "1" : "0", b->home != 0, false);
+        board_overrides_bool(&SET_LENS_HOME, "home", b->home ? "1" : "0", b->home != 0);
 }
 
 // A figure the board file gives is the board's; ptz.lens* say the rest.
@@ -1313,17 +1307,17 @@ static void ms_lens_from_config(void) {
     const MsBoard *b = &s_board;
     ms_board_overrides(b);
     l.zoom_max = b->travel[MS_ZOOM] > 0 ? b->travel[MS_ZOOM]
-                                        : lens_int("lensZoomSteps", 200, 20000, l.zoom_max);
+                                        : setting_int(&SET_LENS_ZOOM_STEPS);
     l.focus_max = b->travel[MS_FOCUS] > 0 ? b->travel[MS_FOCUS]
-                                          : lens_int("lensFocusSteps", 200, 20000, l.focus_max);
+                                          : setting_int(&SET_LENS_FOCUS_STEPS);
     l.mag_max = b->zoom_mag > 0 ? b->zoom_mag
-                                : (float)lens_int("lensZoomMax", 2, 60, (int)l.mag_max);
+                                : (float)setting_int(&SET_LENS_ZOOM_MAX);
     l.zoom_reversed = b->zoom_home_wide >= 0 ? b->zoom_home_wide != 0
-                                             : config_get_boolean("ptz", "lensZoomReversed");
+                                             : setting_bool(&SET_LENS_ZOOM_REVERSED);
     l.focus_reversed = b->focus_home_far > 0;
     s_lens = l;
-    s_swap = b->swap >= 0 ? b->swap != 0 : config_get_boolean("ptz", "lensSwap");
-    s_lens_home = b->home >= 0 ? b->home != 0 : config_get_boolean("ptz", "lensHome");
+    s_swap = b->swap >= 0 ? b->swap != 0 : setting_bool(&SET_LENS_SWAP);
+    s_lens_home = b->home >= 0 ? b->home != 0 : setting_bool(&SET_LENS_HOME);
     // af3 sizes its search from the focus travel: the vtable carries this lens's. Not the
     // backlash, though: gear slack is the gear's, a fixed number of steps whatever the travel, and
     // scaling it with a longer lensFocusSteps made af3 overshoot the crest by that much more.
