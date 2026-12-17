@@ -51,8 +51,10 @@ const char *motion_describe(char *buf, size_t n) {
     snprintf(buf, n, "actuator=fake state=ready verbs=stop calibrate=1");
     return buf;
 }
+static int follows = 0, followed_night = -1;
 bool motion_follow_night(bool night) {
-    (void)night;
+    follows++;
+    followed_night = night;
     return true;
 }
 const char *af_status(void) { return "idle"; }
@@ -61,7 +63,8 @@ int af_trigger(bool settle) {
     return 0;
 }
 int af_cancel_pass(void) { return 1; }
-const char *af_book_daynight(void) { return "booked"; }
+static int daynight_bookings = 0;
+const char *af_book_daynight(void) { daynight_bookings++; return "booked"; }
 void af_engine_start(void) {}
 void af_engine_stop(void) {}
 void af_engine_ensure(void) {}
@@ -133,10 +136,28 @@ TEST the_other_verbs_are_unchanged(void) {
     PASS();
 }
 
+// The mode night mode starts in moves the filter and books no focus pass: it
+// is no switch. A switch does both.
+TEST a_start_sets_the_filter_and_books_no_pass(void) {
+    follows = daynight_bookings = 0;
+    ASSERT_STR_EQ("set", af_plugin_call("autofocus", "daynight:night:start"));
+    ASSERT_EQ(1, follows);
+    ASSERT_EQ(1, followed_night);
+    ASSERT_STR_EQ("set", af_plugin_call("autofocus", "daynight:day:start"));
+    ASSERT_EQ(0, followed_night);
+    ASSERT_EQ(0, daynight_bookings);
+    ASSERT_STR_EQ("booked", af_plugin_call("autofocus", "daynight:night"));
+    ASSERT_EQ(3, follows);
+    ASSERT_EQ(1, daynight_bookings);
+    ASSERT_EQ(NULL, af_plugin_call("autofocus", "daynight:dusk:start"));
+    PASS();
+}
+
 SUITE(plugin_suite) {
     RUN_TEST(calibrate_answers_what_the_engine_says);
     RUN_TEST(calibrate_takes_nothing_more);
     RUN_TEST(the_other_verbs_are_unchanged);
+    RUN_TEST(a_start_sets_the_filter_and_books_no_pass);
 }
 
 GREATEST_MAIN_DEFS();

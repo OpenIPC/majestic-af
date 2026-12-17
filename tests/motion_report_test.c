@@ -1234,7 +1234,9 @@ TEST the_line_says_when_night_mode_moves_the_filter(void) {
     PASS();
 }
 
-// A head that declares the flag but has not opened takes no pulse.
+// A head that declares the flag but has not opened takes no pulse -- until it
+// opens: then it is sent the mode it missed, since its filter is latching and
+// would otherwise stay where it was until the next switch (#484).
 TEST night_mode_skips_a_head_that_is_not_open(void) {
     use_head = true;
     head_opens = false;
@@ -1243,6 +1245,12 @@ TEST night_mode_skips_a_head_that_is_not_open(void) {
     start(false);
     ASSERT_FALSE(motion_follow_night(true));
     ASSERT_EQ(0, ev_n);
+    head_opens = true;
+    ASSERT(motion_ready());   // the head is tried again, and opens
+    ASSERT(event(0, 'H', PTZ_NIGHT));
+    int n = ev_n;
+    ASSERT(motion_ready());   // sent once, not at every retry
+    ASSERT_EQ(n, ev_n);
     stop_with_head();
     PASS();
 }

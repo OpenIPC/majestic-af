@@ -65,6 +65,12 @@ static bool mo_tilt_invert = false;
 // other verb, or an operator's stop, ends it the ordinary way.
 static bool mo_preset_running = false;
 static bool mo_head_failed = false;       // as mo_open_failed, for the head
+// The mode night mode is in, as the core last said it (-1: not said yet), and
+// whether the motor that drives the IR-cut filter is still owed it
+// (night_send_locked).
+static int mo_night = -1;
+static bool mo_night_owed = false;
+static bool night_send_locked(void);
 static long mo_head_last_fail_log;
 static enum PtzVerb mo_verb = PTZ_STOP;   // the manual move now running
 static bool mo_reported_moving = false;   // what sdk_ptz_motion was last told
@@ -389,6 +395,9 @@ static void head_open_locked(void) {
         mo_head_failed = false;
     }
     mo_head_open = true;
+    if (mo_night_owed) {
+        night_send_locked();
+    }
 }
 
 static void head_close_locked(void) {
@@ -563,6 +572,8 @@ void motion_stop_watchdog(void) {
 
 void motion_close(void) {
     pthread_mutex_lock(&mo_mu);
+    mo_night = -1;
+    mo_night_owed = false;
     if (mo_open) {
         if (mo_verb != PTZ_STOP && mo_preset_running) {
             mo_preset_running = false;   // the head finishes the go-to by itself
@@ -1057,20 +1068,33 @@ enum MotionCalibrate motion_calibrate(void) {
     return MOTION_CALIBRATE_RUNNING;
 }
 
-bool motion_follow_night(bool night) {
-    const enum PtzVerb v = night ? PTZ_NIGHT : PTZ_DAY;
-    // Only a motor already open: a night-mode switch is no reason to open a
-    // port, least of all with ptz.enabled off, when the engine left it shut.
-    pthread_mutex_lock(&mo_mu);
+// Send the filter's motor the mode the core last said (mo_night). Under mo_mu.
+// Only a motor already open: a night-mode switch is no reason to open a port,
+// least of all with ptz.enabled off, when the engine left it shut. With the
+// motors open but the filter's own not yet -- a head that opens after the lens,
+// or on a retry -- the mode is owed to it, and sent when it opens: the filter is
+// latching, and would otherwise stay where it was until the next switch.
+static bool night_send_locked(void) {
+    const enum PtzVerb v = mo_night ? PTZ_NIGHT : PTZ_DAY;
     const Actuator *a = mo_open ? owner(v) : NULL;
     bool ok = false;
     if (a && a->ircut_follows_night && a->has && a->has(v)) {
         ok = a->emit(v, 0);
         if (!ok) {
             log_w("ptz: %s did not take the %s pulse for night mode", a->name,
-                  night ? "night" : "day");
+                  mo_night ? "night" : "day");
         }
     }
+    const Actuator *filter = mo_head && mo_head->ircut_follows_night ? mo_head
+                           : mo_act && mo_act->ircut_follows_night ? mo_act : NULL;
+    mo_night_owed = !ok && mo_open && filter && !(filter == mo_head ? mo_head_open : true);
+    return ok;
+}
+
+bool motion_follow_night(bool night) {
+    pthread_mutex_lock(&mo_mu);
+    mo_night = night ? 1 : 0;
+    bool ok = night_send_locked();
     pthread_mutex_unlock(&mo_mu);
     return ok;
 }
