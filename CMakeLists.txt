@@ -193,6 +193,8 @@ if(NOT CMAKE_CROSSCOMPILING)
     add_executable(schema_test
         tests/schema_main.c tests/schema_test.c src/schema.c src/settings.c src/actuator.c)
     target_include_directories(schema_test PRIVATE include tests)
+    target_compile_definitions(schema_test PRIVATE FILE_BASENAME="settings")
+    target_link_libraries(schema_test PRIVATE pthread)
     if(HAVE_ACT_MOTORSD)
         target_compile_definitions(schema_test PRIVATE HAVE_ACT_MOTORSD=1)
     endif()

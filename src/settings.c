@@ -2,10 +2,13 @@
 
 #include "settings.h"
 
+#include <limits.h>
+#include <pthread.h>
 #include <stddef.h>
 
 #include "act_ms41908.h"   // the MS41908 lens's defaults
 #include "majestic/af_plugin_abi.h"
+#include "majestic/log.h"
 
 // ---- reading -----------------------------------------------------------------
 
@@ -24,8 +27,42 @@ bool setting_bool(const Setting *s) {
     return config_get_boolean("ptz", s->key);
 }
 
+// A value the owner wrote that is outside the key's range is not used, and
+// that is said: once per key and value, since some keys are read on every
+// retry of an open. A core that never declared the key answers 0, -1 or
+// INT_MIN for it; those are not the owner's and pass in silence.
+#define SETTINGS_TRACKED 64
+static pthread_mutex_t warn_mu = PTHREAD_MUTEX_INITIALIZER;
+static const Setting *warned_key[SETTINGS_TRACKED];
+static int warned_value[SETTINGS_TRACKED];
+
+static void warn_out_of_range(const Setting *s, int v) {
+    if (v == 0 || v == -1 || v == INT_MIN) {
+        return;
+    }
+    pthread_mutex_lock(&warn_mu);
+    unsigned i = 0;
+    while (i < SETTINGS_TRACKED && warned_key[i] && warned_key[i] != s) {
+        i++;
+    }
+    bool said = i < SETTINGS_TRACKED && warned_key[i] == s && warned_value[i] == v;
+    if (i < SETTINGS_TRACKED) {
+        warned_key[i] = s;
+        warned_value[i] = v;
+    }
+    pthread_mutex_unlock(&warn_mu);
+    if (!said) {
+        log_w("ptz.%s=%d is outside %d..%d; using %d", s->key, v, s->min, s->max, s->def);
+    }
+}
+
 int setting_int(const Setting *s) {
-    return setting_int_of(s, config_get_int("ptz", s->key));
+    int v = config_get_int("ptz", s->key);
+    int r = setting_int_of(s, v);
+    if (r != v) {
+        warn_out_of_range(s, v);
+    }
+    return r;
 }
 
 const char *setting_string(const Setting *s) {
@@ -69,7 +106,8 @@ const Setting SET_TILT_INVERT = BOOL("tiltInvert", 0, "Tilt inverted",
     "Turn the head the other way for up and down.");
 
 // The transceiver's direction on a half-duplex head (act_uart.c, dir_open).
-const Setting SET_RS485_PIN = INT("rs485Pin", -1, -1, 511, NULL, "RS-485 direction pin",
+// Up to 4095: a kernel that numbers its GPIO chips from 512 puts every pin past 511.
+const Setting SET_RS485_PIN = INT("rs485Pin", -1, -1, 4095, NULL, "RS-485 direction pin",
     "The GPIO that turns an RS-485 transceiver round: high while a frame goes out, low "
     "otherwise. -1 for a plain serial line.");
 
