@@ -58,6 +58,9 @@ typedef struct {
     // search window, ms of focus drive either side of where the lens is when the pass starts
     long window_ms;      // first, short window (AF2_WINDOW_MS)
     long wide_ms;        // the one widening when the short window has no crest (AF2_WIDE_MS)
+    // how far above the floor a peak must rise to be a crest, in % of the floor. 0 = an eighth
+    // (peak_is_real). Raised for a scene, or a lens board, whose floor wanders more than that.
+    int  min_rise_pct;
     // optional trajectory trace: invoked at every FV measurement with the dead-reckoned
     // position (relative to the start of the pass) and the FV. For offline diagnosis of a real
     // pass; NULL disables.

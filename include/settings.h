@@ -35,6 +35,8 @@ extern const Setting *const settings_all[];
 extern const Setting SET_HEAD, SET_HEAD_PORT, SET_HEAD_BAUD;
 extern const Setting SET_PAN_INVERT, SET_TILT_INVERT, SET_RS485_PIN;
 extern const Setting SET_PRESET_MAX, SET_PRESET_MS;
+// a continuous lens board's focus after a zoom (engine.c, motion.c)
+extern const Setting SET_FOCUS_SEARCH_MS, SET_FOCUS_MIN_RISE, SET_ZOOM_OUT_SETTLE_MS;
 extern const Setting SET_LENS_ZOOM_STEPS, SET_LENS_FOCUS_STEPS, SET_LENS_ZOOM_MAX;
 extern const Setting SET_LENS_ZOOM_REVERSED, SET_LENS_SWAP, SET_LENS_HOME;
 extern const Setting SET_AF_ALGORITHM, SET_AF_FAST, SET_AF_SNAPSHOTS, SET_AF_TRIGGER;

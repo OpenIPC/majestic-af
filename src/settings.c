@@ -150,6 +150,26 @@ const Setting SET_PRESET_MS = INT("presetMs", 4000, 500, 30000, "ms", "Preset tr
     "How long a go-to-preset holds the head before another command may take it: about the "
     "longest swing between two presets.");
 
+// A continuous lens board's after-zoom focus (engine.c, af_run_one_pass; motion.c,
+// zoom_settle_locked). The defaults are af2's own and the actuator's, measured on the XM
+// 85H50AI, so a board that sets none is as before. A board that tracks its lens badly after
+// a zoom sets them (OpenIPC/majestic#373).
+const Setting SET_FOCUS_SEARCH_MS = INT("focusSearchMs", 4000, 1000, 20000, "ms",
+    "Focus search reach",
+    "How far either side of where the lens board left focus autofocus searches, in focus motor "
+    "time, when it finds nothing close by. Raise it for a lens board that leaves focus far off "
+    "after a zoom; a pass with nothing to focus on then takes longer to give up.");
+
+const Setting SET_FOCUS_MIN_RISE = INT("focusMinRise", 0, 0, 1000, "%", "Focus peak threshold",
+    "How far above the blurred picture's sharpness a peak must rise to count as focus, in "
+    "percent. 0: worked out from the picture. Raise it when autofocus reports done on a "
+    "picture that is still blurred.");
+
+const Setting SET_ZOOM_OUT_SETTLE_MS = INT("zoomOutSettleMs", 0, 0, 60000, "ms",
+    "Settle after zoom-out",
+    "How long autofocus waits after a zoom-out for the lens board to finish moving focus by "
+    "itself. 0: as long as after a zoom-in.");
+
 // The MS41908M lens's geometry (act_ms41908.c, ms_lens_from_config). The
 // defaults are the 16x LH13 lens's, so a board that sets none is as before.
 const Setting SET_LENS_ZOOM_STEPS = INT("lensZoomSteps", MS_ZOOM_MAX, 200, 20000, "steps",
@@ -407,6 +427,9 @@ const Setting *const settings_all[] = {
     &SET_RS485_PIN,
     &SET_PRESET_MAX,
     &SET_PRESET_MS,
+    &SET_FOCUS_SEARCH_MS,
+    &SET_FOCUS_MIN_RISE,
+    &SET_ZOOM_OUT_SETTLE_MS,
     &SET_LENS_ZOOM_STEPS,
     &SET_LENS_FOCUS_STEPS,
     &SET_LENS_ZOOM_MAX,

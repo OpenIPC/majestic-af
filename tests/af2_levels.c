@@ -58,7 +58,9 @@ TEST a_night_pedestal_is_judged_by_the_span(void) {
 }
 
 TEST the_rise_bar_follows_measured_jitter(void) {
+    AfParams p; memset(&p, 0, sizeof p);
     S s; memset(&s, 0, sizeof s);
+    s.p = &p;
     /* Not measured (a pass after a zoom): an eighth of the floor. 1170 over 9880 is not real. */
     ASSERT_FALSE(peak_is_real(&s, 9880 + 1170, 9880));
     ASSERT(peak_is_real(&s, 9880 + 1235, 9880));
@@ -74,6 +76,11 @@ TEST the_rise_bar_follows_measured_jitter(void) {
     /* The integer guard at the very bottom stands either way. */
     s.jitter = 1;
     ASSERT_FALSE(peak_is_real(&s, 9 + 7, 9));
+    /* ptz.focusMinRise set: that percentage alone, whatever the jitter says. */
+    s.jitter = 40;
+    p.min_rise_pct = 50;
+    ASSERT_FALSE(peak_is_real(&s, 9880 + 4939, 9880));
+    ASSERT(peak_is_real(&s, 9880 + 4940, 9880));
     PASS();
 }
 

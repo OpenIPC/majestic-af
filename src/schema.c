@@ -15,6 +15,9 @@ typedef struct {
     bool ok;
 } Out;
 
+// printf-checked: every key's text is a format string here, and a stray % in one (a unit) made
+// musl's vsnprintf refuse the whole description while glibc printed it.
+__attribute__((format(printf, 2, 3)))
 static void put(Out *o, const char *fmt, ...) {
     if (!o->ok) {
         return;
