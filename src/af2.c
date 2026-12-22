@@ -129,6 +129,9 @@ static void drive_focus(S *s, long signed_ms) {
 // so, and it replaces both of the above.
 #define AF2_RISE_MIN 8
 #define AF2_JITTER_K 4
+// Samples on the move over which FV has held one level before the lens is taken to stand at an
+// end stop, about 2 s of drive (sweep_to_crest).
+#define AF2_HELD_SAMPLES 25
 static int peak_is_real(const S *s, unsigned top, unsigned floorv) {
     if (top <= floorv) return 0;
     unsigned rise = top - floorv;
@@ -337,6 +340,8 @@ static unsigned sweep_to_crest(S *s, int dir, long blind_ms, long budget_ms) {
     long on = top_on;
     int nsamp = 0, top_at = 0;   // samples taken on the move; which one the top is (0 = floor)
     int rose = 0, plateau = 0;
+    unsigned level = floor;      // the level FV is holding, and for how many samples it has
+    int held = 0, at_stop = 0;
     unsigned last = floor;
     s->inside = 0;
     s->fell_first = 0;
@@ -354,6 +359,8 @@ static unsigned sweep_to_crest(S *s, int dir, long blind_ms, long budget_ms) {
         if (v > s->peak_seen) s->peak_seen = v;
         if (v < floor) floor = v;
         s->p->out_steps++;
+        if ((v > level ? v - level : level - v) <= level >> 5) held++;
+        else { level = v; held = 0; }
         if (s->p->trace) {
             long moved = on - extra; if (moved < 0) moved = 0;
             s->p->trace(s->p->trace_ctx, start + (long)dir * moved, v);
@@ -390,7 +397,19 @@ static unsigned sweep_to_crest(S *s, int dir, long blind_ms, long budget_ms) {
             // before stopping — a brief shoulder is passed, and the sweep goes on to the real
             // crest. When it does stop, we are ON the crest: no overshoot to undo.
             if (++plateau >= 14) { top_on = on; s->inside = 1; broke = 1; break; }
-        } else plateau = 0;
+        } else {
+            plateau = 0;
+            // Held flat for as long, but on a level between those two: the same end stop, with
+            // the picture dimmer than when the top was read. AE drops the gain a step as the
+            // crest brightens the picture, and every reading after it comes lower. Traced on an
+            // SSC377D's pelco-xm lens at x1.0 (OpenIPC/majestic#373): top 1608, then 1460 for
+            // 11 s. Those 11 s of drive moved nothing, so there is no travel to undo either: the
+            // return went back as far, off the crest, and the pass reported `done` at 424.
+            if (rose && held >= AF2_HELD_SAMPLES) {
+                top_on = on; s->inside = 1; at_stop = 1; broke = 1;
+                break;
+            }
+        }
     }
     // Out of reach while still climbing: FV ends at its top (within frame noise -- the top
     // itself can be a sample or two back) and the top clears the start by a real margin. The
@@ -419,6 +438,7 @@ static unsigned sweep_to_crest(S *s, int dir, long blind_ms, long budget_ms) {
         // its neighbours (a real crest is broader than one frame).
         unsigned nb = top_prev > top_next ? top_prev : top_next;
         s->crest_v = nb && nb < top ? nb : top;
+        if (at_stop) s->crest_v = last;   // the top was read in a brighter picture
     }
     motor(s, AF2_STOP);
     nap(s, s->p->settle_ms);

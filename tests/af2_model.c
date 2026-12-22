@@ -32,6 +32,8 @@ typedef struct {
     double backlash;
     double sh_lo, sh_hi;   /* a flat FV shelf on the FAR approach: [peak+lo, peak+hi] */
     double stop_far;                  /* nonzero: the FAR end stop, which the lens cannot pass */
+    double stop_dim;                  /* nonzero: once at that stop, readings come this much lower
+                                       * (AE dropped the gain a step) */
     double bump_at, bump_w, bump_h;   /* a small second peak of bump_h (of the crest's height): the
                                        * floor's own wander, where nothing is in focus */
     double rev_pen;        /* the same crest reads LOWER once the motor has reversed --
@@ -49,6 +51,7 @@ typedef struct {
     int npend;
     double hist[64];          /* position every 5 ms, for fv_lag */
     int hist_n;
+    int dimmed;               /* stop_dim is in effect */
 } Lens;
 
 static double lr(Lens *l) { l->rng = l->rng * 1103515245u + 12345u; return ((l->rng >> 16) & 0x7fff) / 32767.0; }
@@ -95,7 +98,10 @@ static void advance(Lens *l, long ms) {
         double move = ms;
         if (l->slack > 0) { double k = move < l->slack ? move : l->slack; l->slack -= k; move -= k; }
         l->pos += l->cmd * move;
-        if (l->stop_far != 0 && l->pos > l->stop_far) l->pos = l->stop_far;
+        if (l->stop_far != 0 && l->pos > l->stop_far) {
+            l->pos = l->stop_far;
+            if (l->stop_dim > 0) l->dimmed = 1;
+        }
     }
     l->vclock += ms;
 }
@@ -139,6 +145,7 @@ static unsigned io_fv(void *c) {
     }
     double v = l->floor + (l->peak_h - l->floor) * seen;
     if (l->rev_pen > 0 && l->reversals >= 1) v *= (1.0 - l->rev_pen);
+    if (l->dimmed) v *= (1.0 - l->stop_dim);
     v *= (1.0 + (l->noise > 0 ? l->noise : 0.01) * (lr(l) - 0.5) * 2.0);
     if (v < 1) v = 1;
     return (unsigned)(v + 0.5);
@@ -460,6 +467,34 @@ TEST a_crest_against_the_far_stop_is_kept(void) {
     PASS();
 }
 
+/* The same stop, with AE dropping the gain a step as the crest brightens: every reading from
+ * then on is 9 % lower, so FV holds flat under the plateau's 96 % of the top and above the 85 %
+ * that counts as a fall. Traced on that camera at x1.0: top 1608, then 1460 for 11 s at the
+ * stop; the sweep took those 11 s for travel past the crest, returned as far, and reported
+ * `done` at 424. */
+TEST a_dimmer_picture_at_the_far_stop_is_still_the_stop(void) {
+    static const double crests[] = {3500, 5000, 7500};
+    for (unsigned c = 0; c < 3; c++)
+    for (int d = -1; d <= 1; d += 2)
+    for (int lag = 0; lag < 2; lag++) {
+        Lens l = lens(crests[c], 900, 550, d, 0x3737u ^ (unsigned)(c * 31 + d + 1 + lag * 101));
+        if (lag) l = lagged(l);
+        l.stop_far = crests[c] + 100;
+        l.stop_dim = 0.09;
+        AfParams p = defaults();
+        p.budget_ms = 90000;
+        p.wide_ms = 16000;
+        double f = run(&l, &p);
+        if (!p.out_found_crest || f < 0.8) {
+            static char msg[200];
+            snprintf(msg, sizeof msg, "crest at %.0f, board %+d lag %d: found=%d window=%d land=%.0f%% at %.0f",
+                     crests[c], d, lag, p.out_found_crest, p.out_window, f * 100, l.pos);
+            FAILm(msg);
+        }
+    }
+    PASS();
+}
+
 /* A budget shorter than the first move to the window edge: the move itself must stop at the
  * deadline (af2.h: never blocks beyond budget_ms), not only the sweep after it. */
 TEST a_budget_shorter_than_the_first_move(void) {
@@ -641,6 +676,7 @@ SUITE(af2_suite) {
     RUN_TEST(a_configured_search_reaches_a_crest_far_off);
     RUN_TEST(a_raised_rise_bar_passes_a_wandering_floor);
     RUN_TEST(a_crest_against_the_far_stop_is_kept);
+    RUN_TEST(a_dimmer_picture_at_the_far_stop_is_still_the_stop);
     RUN_TEST(a_budget_shorter_than_the_first_move);
     RUN_TEST(a_crest_near_the_start_on_a_real_clock);
     RUN_TEST(a_broad_crest_just_past_the_window_is_followed);
