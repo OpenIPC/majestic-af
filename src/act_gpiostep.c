@@ -71,8 +71,9 @@ static unsigned s_gen[GS_AXES];
 static int s_pos[GS_AXES];
 // Per axis, all under s_mu. An axis with a travel is "homed" once its s_pos is
 // a physical position; one whose seek did not finish is "lost", and is refused
-// moves rather than driven without the limits the board asked for, until a
-// majestic restart homes it again.
+// moves rather than driven without the limits the board asked for, until the
+// next open homes it again -- a majestic restart, or the plugin's reload when the
+// core rebuilds its pipeline (which is what cuts a seek short at boot).
 static bool s_homed[GS_AXES];
 static bool s_lost[GS_AXES];
 static bool s_homing = false;       // the seek is running: directional verbs are refused
@@ -208,6 +209,7 @@ static void home(void) {
             pthread_mutex_lock(&s_mu);
             s_pos[a] = s_cfg.travel[a] / 2;
             s_homed[a] = true;
+            s_lost[a] = false;
             pthread_mutex_unlock(&s_mu);
         }
     }
@@ -216,7 +218,7 @@ static void home(void) {
         if (limited(a) && !s_homed[a]) {
             s_lost[a] = true;
             log_w("gpiostep: %s did not finish homing%s; it stays still until "
-                  "majestic restarts and homes it again",
+                  "majestic reloads the plugin or restarts, and homes it again",
                   a == GS_PAN ? "pan" : "tilt", s_home_cancel ? " (stopped)" : "");
         }
     }
@@ -361,7 +363,10 @@ static bool gs_open(void) {
     // or a seek, against the travel just loaded. One kept from before a reopen
     // was measured against the old travel, and would set soft limits, and
     // report a position, the new one never vouched for.
+    // The same goes for a lost axis: the plugin stays loaded across a reload,
+    // so a seek cut short by the last close must not outlive this open's own.
     s_homed[GS_PAN] = s_homed[GS_TILT] = false;
+    s_lost[GS_PAN] = s_lost[GS_TILT] = false;
     s_dir[GS_PAN] = s_dir[GS_TILT] = 0;
     s_run = 1;
     s_starting = true;

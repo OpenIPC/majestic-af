@@ -223,7 +223,7 @@ vtable is the seam: motion.c keeps the arbitration and reaches the wire only thr
   `/tmp/gpiostep.pos` across majestic restarts, and every move is clamped short of
   the stops. All of that is per axis. A stop ends the seek, directions are refused
   while it runs, and an axis whose seek did not finish refuses moves until the next
-  restart homes it. The position file is removed while the head moves, so a kill
+  open (a restart, or the plugin's reload) homes it. The position file is removed while the head moves, so a kill
   mid-move leaves nothing stale to trust. No magnification: `fd()` is -1 and
   `derives_mag` is false.
 
