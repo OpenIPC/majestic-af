@@ -1338,7 +1338,7 @@ static void af_run_one_pass(bool settle) {
     // af_trigger()'s rule, for the passes nobody asked for (after day/night, zoom, pan/tilt):
     // a pan/tilt head has no focus to move. Return rather than goto out: the stop there would
     // cancel the homing seek of a head (gpiostep) that has just started, and a head that did
-    // not finish homing refuses every move until majestic restarts.
+    // not finish homing refuses every move until the next open homes it.
     if (!motion_can_focus()) {
         return;
     }
