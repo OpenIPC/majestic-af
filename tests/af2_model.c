@@ -495,6 +495,33 @@ TEST a_dimmer_picture_at_the_far_stop_is_still_the_stop(void) {
     PASS();
 }
 
+/* Passing a crest over a night's noise pedestal is not reaching a stop: past it FV holds flat
+ * again, at 88-94 % of the top, which is neither the plateau's 96 % nor the 85 % of a fall. The
+ * reading holds still there because nothing is in focus, and the lens must go back. */
+TEST a_pedestal_past_the_crest_is_not_a_stop(void) {
+    static const double floors[] = {2200, 2350};   /* under a top of 2500 */
+    static const double crests[] = {300, 450, 600, -400, 2500, 6000, -6000};
+    for (unsigned h = 0; h < 2; h++)
+    for (unsigned c = 0; c < sizeof crests / sizeof *crests; c++)
+    for (int d = -1; d <= 1; d += 2) {
+        Lens l = lens(crests[c], 200, 550, d, 0x9191u ^ (unsigned)(h * 101 + c * 31 + d + 1));
+        l.floor = floors[h];
+        l.noise = 0.002;
+        AfParams p = defaults();
+        p.budget_ms = 120000;
+        p.wide_ms = 16000;
+        if (h) p.min_rise_pct = 5;
+        double f = run(&l, &p);
+        if (!p.out_found_crest || f < 0.6) {
+            static char msg[200];
+            snprintf(msg, sizeof msg, "floor %.0f crest at %.0f, board %+d: found=%d window=%d land=%.0f%% at %.0f",
+                     floors[h], crests[c], d, p.out_found_crest, p.out_window, f * 100, l.pos);
+            FAILm(msg);
+        }
+    }
+    PASS();
+}
+
 /* A budget shorter than the first move to the window edge: the move itself must stop at the
  * deadline (af2.h: never blocks beyond budget_ms), not only the sweep after it. */
 TEST a_budget_shorter_than_the_first_move(void) {
@@ -677,6 +704,7 @@ SUITE(af2_suite) {
     RUN_TEST(a_raised_rise_bar_passes_a_wandering_floor);
     RUN_TEST(a_crest_against_the_far_stop_is_kept);
     RUN_TEST(a_dimmer_picture_at_the_far_stop_is_still_the_stop);
+    RUN_TEST(a_pedestal_past_the_crest_is_not_a_stop);
     RUN_TEST(a_budget_shorter_than_the_first_move);
     RUN_TEST(a_crest_near_the_start_on_a_real_clock);
     RUN_TEST(a_broad_crest_just_past_the_window_is_followed);

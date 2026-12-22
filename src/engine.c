@@ -89,13 +89,10 @@
 #ifndef AF_SETTLE_FRAMES
 #define AF_SETTLE_FRAMES 5
 #endif
-// af2's search window and the lens's reversal slack; 0 takes af2's measured defaults (af2.h).
+// af2's short search window and the lens's reversal slack; 0 takes af2's measured defaults (af2.h).
 // Guarded like the timings above so the host test can run a whole pass in milliseconds.
 #ifndef AF_WINDOW_MS
 #define AF_WINDOW_MS 0
-#endif
-#ifndef AF_WIDE_MS
-#define AF_WIDE_MS 0
 #endif
 #ifndef AF_BACKLASH_MS
 #define AF_BACKLASH_MS 0
