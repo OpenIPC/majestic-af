@@ -38,6 +38,7 @@ void ptz_motion_report(int moving, int axis, long upper_ms) {
 }
 
 static atomic_int moves;   // ioctls made: chunks of the seek, then of moves
+static atomic_int hold_at; // the ioctl of this number waits until it is 0 again
 static int fake_open(const char *path, int flags) {
     (void)path;
     (void)flags;
@@ -47,8 +48,10 @@ static int fake_ioctl(int fd, unsigned long req, const void *arg) {
     (void)fd;
     (void)req;
     (void)arg;
-    atomic_fetch_add(&moves, 1);
-    usleep(1000);
+    int n = atomic_fetch_add(&moves, 1) + 1;
+    do {
+        usleep(1000);
+    } while (n == atomic_load(&hold_at));
     return 0;
 }
 
@@ -66,6 +69,25 @@ static bool within(bool (*what)(void), int ms) {
 }
 static bool homing(void) { return atomic_load(&moves) >= 3; }
 
+static bool closing(void) {
+    pthread_mutex_lock(&s_mu);
+    bool r = !s_run;
+    pthread_mutex_unlock(&s_mu);
+    return r;
+}
+static void *closer(void *arg) {
+    (void)arg;
+    ACT->close();
+    return NULL;
+}
+
+// Whatever a test left, its failed assertion included.
+static void clean(void *arg) {
+    (void)arg;
+    atomic_store(&hold_at, 0);
+    ACT->close();
+}
+
 static void fresh(void) {
     unlink(GS_POS_PATH);
     atomic_store(&moves, 0);
@@ -82,27 +104,34 @@ TEST a_stop_leaves_homing_to_finish(void) {
     ASSERTm("homing did not finish after a stop", within(known, 5000));
     ASSERTm("the head refuses moves after a stop", ACT->move_steps(PTZ_LEFT, 5, 0));
     ASSERT(ACT->move_steps(PTZ_UP, 5, 0));
-    ACT->close();
     PASS();
 }
 
+// The motor is held in the middle of the seek until the close has begun, so what
+// comes after it does not depend on which thread runs first.
 TEST a_close_ends_homing_and_the_next_open_homes(void) {
     fresh();
+    atomic_store(&hold_at, 3);
     ASSERT((ACT->open)());
     ASSERT(within(homing, 2000));
-    ACT->close();
-    ASSERTm("the seek outlived the close", atomic_load(&moves) < 20);
+    pthread_t t;
+    ASSERT_EQ(0, pthread_create(&t, NULL, closer, NULL));
+    bool begun = within(closing, 2000);
+    atomic_store(&hold_at, 0);
+    pthread_join(t, NULL);
+    ASSERT(begun);
+    ASSERT_EQm("the seek outlived the close", 3, atomic_load(&moves));
     ASSERT_FALSE(known());
     ASSERT((ACT->open)());
     ASSERT(within(known, 5000));
     ASSERT(ACT->emit(PTZ_RIGHT, 0));
-    ACT->close();
     PASS();
 }
 
 GREATEST_MAIN_DEFS();
 int main(int argc, char **argv) {
     GREATEST_MAIN_BEGIN();
+    SET_TEARDOWN(clean, NULL);
     RUN_TEST(a_stop_leaves_homing_to_finish);
     RUN_TEST(a_close_ends_homing_and_the_next_open_homes);
     unlink(GS_POS_PATH);
