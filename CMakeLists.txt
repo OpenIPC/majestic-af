@@ -147,6 +147,17 @@ if(NOT CMAKE_CROSSCOMPILING)
     target_link_libraries(gpiostep_test PRIVATE pthread)
     add_test(NAME gpiostep COMMAND gpiostep_test)
 
+    # The gpiostep backend itself, its stepping thread included: the test includes
+    # act_gpiostep.c with its own open() and ioctl() in place of /dev/motorDev.
+    add_executable(gpiostep_head_test
+        tests/gpiostep_head_test.c tests/config_stub.c
+        src/gpiostep_calc.c src/settings.c src/proto.c)
+    target_include_directories(gpiostep_head_test PRIVATE include tests src)
+    target_compile_definitions(gpiostep_head_test PRIVATE FILE_BASENAME="gpiostep"
+        GS_POS_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-gpiostep.pos")
+    target_link_libraries(gpiostep_head_test PRIVATE pthread)
+    add_test(NAME gpiostep_head COMMAND gpiostep_head_test)
+
     # The frame a head turns through, from its travel and the lens's field of view.
     add_executable(fov_test tests/fov_test.c src/fov.c)
     target_include_directories(fov_test PRIVATE include tests)

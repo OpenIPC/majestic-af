@@ -49,7 +49,9 @@ struct gpiostep_move {
 // Where the dead-reckoned position survives a majestic restart. tmpfs, so it dies
 // with the boot -- exactly when the position stops being true -- and the next boot
 // homes again.
+#ifndef GS_POS_PATH   // a test keeps its own
 #define GS_POS_PATH "/tmp/gpiostep.pos"
+#endif
 
 static pthread_mutex_t s_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t s_cv = PTHREAD_COND_INITIALIZER;
@@ -80,7 +82,6 @@ static bool s_homing = false;       // the seek is running: directional verbs ar
 // From the open until the step thread has restored the position or decided to
 // home: a move armed in between would be thrown away by the seek, so none is.
 static bool s_starting = false;
-static bool s_home_cancel = false;  // a stop arrived during the seek
 static bool s_dirty = false;        // s_pos moved since it was last saved
 static bool s_pos_saved = false;    // GS_POS_PATH describes s_pos now
 static bool s_limit_said[GS_AXES][2];
@@ -161,13 +162,13 @@ static bool coil_move(int axis, int steps, int delay_us) {
 
 static bool seek_wanted(void) {
     pthread_mutex_lock(&s_mu);
-    bool r = s_run != 0 && !s_home_cancel;
+    bool r = s_run != 0;
     pthread_mutex_unlock(&s_mu);
     return r;
 }
 
 // `steps` on one axis in gs_home_chunk() pieces, giving up if the plugin is being
-// unloaded or an operator sent a stop. Returns false when it was interrupted.
+// unloaded. Returns false when it was interrupted.
 static bool home_move(int axis, int steps) {
     int dir = steps < 0 ? -1 : 1;
     int delay = gs_home_delay(&s_cfg, axis);
@@ -217,9 +218,9 @@ static void home(void) {
     for (int a = 0; a < GS_AXES; a++) {
         if (limited(a) && !s_homed[a]) {
             s_lost[a] = true;
-            log_w("gpiostep: %s did not finish homing%s; it stays still until "
+            log_w("gpiostep: %s did not finish homing; it stays still until "
                   "majestic reloads the plugin or restarts, and homes it again",
-                  a == GS_PAN ? "pan" : "tilt", s_home_cancel ? " (stopped)" : "");
+                  a == GS_PAN ? "pan" : "tilt");
         }
     }
     if (ok) {
@@ -249,14 +250,13 @@ static void *step_thread(void *arg) {
         } else if (s_cfg.home) {
             unlink(GS_POS_PATH);   // whatever it said, the seek replaces it
             s_homing = true;
-            s_home_cancel = false;
             pthread_mutex_unlock(&s_mu);
             ptz_motion_report(1, -1, -1);
             home();
             ptz_motion_report(0, -1, -1);
             pthread_mutex_lock(&s_mu);
             s_homing = false;
-            s_dir[GS_PAN] = s_dir[GS_TILT] = 0;   // gs_emit refused directions during the seek; a stop is spent
+            s_dir[GS_PAN] = s_dir[GS_TILT] = 0;   // gs_emit refused directions during the seek
         }
     }
     s_starting = false;
@@ -467,10 +467,10 @@ static long gs_step_ms(enum PtzVerb v, int speed) {
 static bool gs_emit(enum PtzVerb v, int speed) {
     pthread_mutex_lock(&s_mu);
     if (v == PTZ_STOP) {
+        // Homing runs to its end: the WebUI sends a stop on every button release,
+        // even for a move refused because the head was homing, and a seek given up
+        // leaves an axis with no position, refusing every move until a restart.
         s_dir[GS_PAN] = s_dir[GS_TILT] = 0;
-        if (s_homing) {
-            s_home_cancel = true;   // a stop stops the seek too
-        }
     } else {
         // Refused rather than accepted and dropped: while the head seeks its
         // stops a direction has nowhere to go, and an axis whose seek did not
