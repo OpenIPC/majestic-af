@@ -583,12 +583,12 @@ TEST open_issues_the_vendor_start_up(void) {
     static const unsigned char want[][2] = {
         {0x00, 0x00}, {0x00, 0x01}, {0x00, 0x81}, {0x01, 0xC3}, {0x02, 0x80},
         {0x02, 0x80}, {0x05, 0xC3}, {0x06, 0x80}, {0x06, 0x80}, {0x00, 0x81},
-        {0x04, 0x00}, {0x09, 0x80}, {0x08, 0x00}, {0x09, 0x40},
+        {0x03, 0x00}, {0x04, 0x00}, {0x09, 0x80}, {0x07, 0x00}, {0x08, 0x00}, {0x09, 0x40},
     };
-    ASSERT_EQ(-1, writes_match(0, want, 14));
+    ASSERT_EQ(-1, writes_match(0, want, 16));
     ASSERT(fake_write_at(2).us - fake_write_at(1).us >= MS6_RESET_MS * 1000);
     // Nothing else: no calibration unless the board asks, so no move at open.
-    ASSERT_EQ(14, fake_writes());
+    ASSERT_EQ(16, fake_writes());
     ASSERT_EQ(0, fake_runs());
     bool pk, tk;
     double p, t;
@@ -618,7 +618,7 @@ TEST open_switches_the_motors_off(void) {
 
 // 120 steps left at 600 with no ramp: the zero-count move first, then the
 // count, in the order and with the bytes of the stock firmware's trace, and
-// at its end the motor switched off.
+// at its end the count cleared and the motor switched off.
 TEST a_move_writes_the_vendor_sequence(void) {
     setup(TRAVEL "headRampSteps=0\n", "3680 620\n");
     fake_place(3680, 620);
@@ -629,10 +629,10 @@ TEST a_move_writes_the_vendor_sequence(void) {
     static const unsigned char want[][2] = {
         {0x03, 0x00}, {0x04, 0xC0}, {0x00, 0x81}, {0x09, 0x80}, {0x01, 0xC3},
         {0x02, 0x80}, {0x03, 0x78}, {0x04, 0xC0}, {0x00, 0x81}, {0x09, 0x80},
-        {0x04, 0x00}, {0x09, 0x80},
+        {0x03, 0x00}, {0x04, 0x00}, {0x09, 0x80},
     };
-    ASSERT_EQ(-1, writes_match(0, want, 12));
-    ASSERT_EQ(12, fake_writes());
+    ASSERT_EQ(-1, writes_match(0, want, 13));
+    ASSERT_EQ(13, fake_writes());
     ASSERT(released(MS6_PAN));
     ASSERT_EQ(1, fake_runs());
     ASSERT_EQ(3560, fake_head(MS6_PAN));

@@ -433,13 +433,16 @@ static int idle_wait(int axis) {
 // none.
 static bool s_armed[MS6_AXES];
 
-// Switch the motor outputs of `axis` off in the vendor firmware's order: the
-// arm register cleared, then the axis's GO bit added to the control register
-// as read, coil bits kept. On the camera this left the arm and control
-// registers at 0 and the head still. A count cut short by a failed read may
-// still be running, and the control write carries the other axis's GO bit as
-// read, so nothing is written until both indexers read idle. False when they
-// do not, and when a transfer failed.
+// Switch the motor outputs of `axis` off: the count and the arm register
+// cleared, then the axis's GO bit added to the control register as read, coil
+// bits kept. On the camera this left the arm and control registers at 0 and
+// the head still. The count has to go too: the indexer runs a count with the
+// outputs off as well (datasheet, 2.7), so a count left in the register moves
+// its phase on while the motor stands, and the next move starts up to a few
+// steps off. A count cut short by a failed read may still be running, and the
+// control write carries the other axis's GO bit as read, so nothing is written
+// until both indexers read idle. False when they do not, and when a transfer
+// failed.
 static bool release(int axis) {
     unsigned char rarm = MS6_REG_ARM(axis);
     s_armed[axis] = false;
@@ -447,7 +450,8 @@ static bool release(int axis) {
         return false;
     }
     int ctrl;
-    if (!io->write(rarm, 0) || (ctrl = io->read(MS6_REG_CTRL)) < 0 ||
+    if (!io->write(MS6_REG_COUNT_LO(axis), 0) || !io->write(rarm, 0) ||
+        (ctrl = io->read(MS6_REG_CTRL)) < 0 ||
         !io->write(MS6_REG_CTRL, ms6_ctrl_go((unsigned char)ctrl, axis))) {
         return false;
     }
