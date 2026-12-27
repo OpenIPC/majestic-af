@@ -110,7 +110,7 @@ unsigned char ms6_arm_byte(int dir_bit, int count) {
 unsigned char ms6_count_lo(int count) { return (unsigned char)(count & 0xFF); }
 
 unsigned char ms6_ctrl_go(unsigned char ctrl, int axis) {
-    return (unsigned char)(ctrl | MS6_GO(axis));
+    return (unsigned char)((ctrl & ~(MS6_GO(MS6_PAN) | MS6_GO(MS6_TILT))) | MS6_GO(axis));
 }
 
 unsigned char ms6_ctrl_coil(unsigned char ctrl, unsigned char coil) {
@@ -128,9 +128,7 @@ enum Ms6Health ms6_probe(int status_pan, int status_tilt) {
     // On the camera both status registers read 0x00 at idle whether or not the
     // clock runs, so they cannot tell a dormant chip apart. A missing clock shows
     // up as the first segment that is accepted and never run.
-    (void)status_pan;
-    (void)status_tilt;
-    return MS6_HEALTHY;
+    return (status_pan | status_tilt) & MS6_ST_HOT ? MS6_HOT : MS6_HEALTHY;
 }
 
 bool ms6_status_running(int status) { return status >= 0 && (status & MS6_ST_RUNNING); }
@@ -140,6 +138,7 @@ const char *ms6_health_text(enum Ms6Health h) {
     case MS6_HEALTHY: return "runs";
     case MS6_DORMANT: return "answers and does not run: no 15 MHz reference clock";
     case MS6_SILENT: return "does not answer";
+    case MS6_HOT: return "is over temperature and has switched its outputs off";
     default: return "did not end a move";
     }
 }
@@ -178,38 +177,81 @@ int ms6_calibrate_hz(const Ms6Config *c, int axis) {
     return hz < c->speed[axis] ? hz : c->speed[axis];
 }
 
-// The rate the ramp allows `n` steps from one of its ends.
-static int ramp_hz(const Ms6Config *c, int axis, int top_hz, int n) {
-    int start = c->start_speed[axis];
-    if (c->ramp_steps <= 0 || top_hz <= start || n >= c->ramp_steps) {
-        return top_hz;
+static int isqrt(long long x) {
+    if (x <= 0) {
+        return 0;
     }
-    return start + (int)((long)(top_hz - start) * n / c->ramp_steps);
+    long long r = x, next = (x + 1) / 2;
+    while (next < r) {
+        r = next;
+        next = (r + x / r) / 2;
+    }
+    return (int)r;
 }
 
-Ms6Segment ms6_plan(const Ms6Config *c, int axis, int top_hz, int done, int left) {
-    Ms6Segment s = {0, top_hz};
+// How much the square of the rate changes per step, which is what a constant
+// acceleration keeps the same. 0 when the board has no ramp.
+static long long slope(const Ms6Config *c, int axis) {
+    long long v0 = c->start_speed[axis], v1 = ms6_calibrate_hz(c, axis);
+    v1 = v1 > c->speed[axis] ? v1 : c->speed[axis];
+    return c->ramp_steps > 0 && v1 > v0 ? (v1 * v1 - v0 * v0 + c->ramp_steps - 1) / c->ramp_steps
+                                        : 0;
+}
+
+int ms6_brake_steps(const Ms6Config *c, int axis, int hz) {
+    long long v0 = c->start_speed[axis], k = slope(c, axis);
+    return k > 0 && hz > v0 ? (int)(((long long)hz * hz - v0 * v0 + k - 1) / k) : 0;
+}
+
+// The rate `n` steps on from `now_hz` toward `top_hz`, and no higher than one
+// the axis can come down from in the `left` steps that remain after those.
+static int rate_after(const Ms6Config *c, int axis, int top_hz, int now_hz, int n, int left) {
+    long long v0 = c->start_speed[axis], k = slope(c, axis);
+    if (k == 0) {
+        return top_hz;
+    }
+    long long from = now_hz > 0 ? now_hz : v0;
+    int hz = top_hz;
+    if (from < top_hz) {
+        int up = isqrt(from * from + k * n) + 1;   // the lost fraction must not hold it down
+        hz = up < hz ? up : hz;
+    } else if (from > top_hz && from > v0) {
+        int down = isqrt(from * from - k * n);
+        hz = down > hz ? down : hz;
+    }
+    if (left >= 0) {
+        int end = isqrt(v0 * v0 + k * (left > n ? left - n : 0));
+        hz = end < hz ? end : hz;
+    }
+    return hz;
+}
+
+Ms6Segment ms6_plan(const Ms6Config *c, int axis, int top_hz, int now_hz, int left) {
+    Ms6Segment s = {0, top_hz, top_hz};
     if (left == 0) {
         return s;
     }
-    int up = ramp_hz(c, axis, top_hz, done < 0 ? 0 : done);
-    int down = left > 0 ? ramp_hz(c, axis, top_hz, left) : top_hz;
-    s.hz = up < down ? up : down;
+    // The rate halfway through the segment, whose length depends on the rate.
+    s.hz = rate_after(c, axis, top_hz, now_hz, 0, left);
     long n = (long)s.hz * MS6_SEGMENT_MS / 1000;
+    s.hz = rate_after(c, axis, top_hz, now_hz, (int)(n / 2), left);
+    n = (long)s.hz * MS6_SEGMENT_MS / 1000;
     if (n < 1) {
         n = 1;
     }
     if (n > MS6_COUNT_MAX) {
         n = MS6_COUNT_MAX;
     }
-    if (left > 0 && n > left) {
+    // A remainder too short for a segment of its own goes with this one.
+    if (left > 0 && left - n < (long)s.hz * MS6_SEEN_MS / 1000 + 1) {
         n = left;
     }
     s.count = (int)n;
+    s.end_hz = rate_after(c, axis, top_hz, now_hz, s.count, left);
     if (n * 1000 < (long)s.hz * MS6_SEEN_MS) {
         // A millisecond to spare: the period's shift rounds the rate up.
         int slow = (int)(n * 1000 / (MS6_SEEN_MS + 1));
-        s.hz = slow < MS6_SPEED_MIN ? MS6_SPEED_MIN : slow;
+        s.hz = s.end_hz = slow < MS6_SPEED_MIN ? MS6_SPEED_MIN : slow;
     }
     return s;
 }
@@ -246,23 +288,24 @@ int ms6_seek_steps(const Ms6Config *c, int axis) {
     return travel + c->calibrate_over;
 }
 
-long long ms6_segment_max_us(Ms6Segment s) {
-    return MS6_STUCK_MS * 1000LL + MS6_STUCK_TIMES * ms6_run_us(s.count, s.hz) +
-           MS6_STUCK_MS * 1000LL + MS6_SEGMENT_SLACK_MS * 1000LL;
+long long ms6_move_max_us(long long run_us) {
+    return 2 * MS6_STUCK_MS * 1000LL + MS6_STUCK_TIMES * run_us + MS6_MOVE_SLACK_MS * 1000LL;
 }
 
 // `steps` of `axis` toward `top_hz` from rest, as the stepping thread runs them.
 static long long counted_us(const Ms6Config *c, int axis, int top_hz, int steps) {
     long long us = 0;
+    int hz = 0;
     for (int done = 0; done < steps;) {
-        Ms6Segment s = ms6_plan(c, axis, top_hz, done, steps - done);
+        Ms6Segment s = ms6_plan(c, axis, top_hz, hz, steps - done);
         if (s.count <= 0) {
             break;
         }
-        us += ms6_segment_max_us(s);
+        us += ms6_run_us(s.count, s.hz);
         done += s.count;
+        hz = s.end_hz;
     }
-    return us;
+    return ms6_move_max_us(us);
 }
 
 long ms6_calibrate_ms(const Ms6Config *c, int axis) {

@@ -90,20 +90,28 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   module swept the head into its ends at load (`auto_test=1`, its default).
 - `ms32006` drives a pan/tilt head and an IR-cut filter from one MS32006 stepper
   driver (a TMI8150-family part) on I2C, with the register map the Reolink E340's
-  vendor firmware uses. Pan, tilt, day and night; one axis moves at a time, so there
-  are no diagonals. The `ptz.head*` keys (the table below) describe the chip and the
+  vendor firmware uses. Pan, tilt, day and night; outside a calibration one axis moves
+  at a time, so there are no diagonals. The `ptz.head*` keys (the table below) describe the chip and the
   head; with none set the chip is looked for on `/dev/i2c-2` at 0x10 and no travel
   is known. A move
   starts slow and climbs, since a tilt motor lifting the head stalls when started at
-  speed, and runs as short counted segments, so a stop lands within about 250 ms.
+  speed, and slows down the same way before it ends. It runs as counted segments of
+  about 40 ms, each queued in the chip while the one before it runs, so the motor does
+  not pause between them. At 1600 steps/s with a ramp of 300 a stop takes up to
+  about 0.4 s, most of it braking.
   When a move ends, its motor is switched off, as the vendor firmware does, so a head
-  at rest draws no current through its motors.
+  at rest draws no current through its motors. A chip that gets too hot switches its
+  outputs off by itself; the move ends there, the log says so, and the axis has to be
+  calibrated before it moves again.
   With a travel known, the position comes from the file the last run wrote when the
   head came to rest (`/tmp/ms32006.pos`, or a persistent `headPositionFile`), and moves stop
   short of the ends; until then the axis moves unclamped and `ptzpos` leaves it out.
   At open the head is driven into its stops only on a board that sets `headCalibrate`,
   and only on an axis the saved file does not cover, because repeated stop hits have
-  latched this chip. The count drifts with missed steps, so a board can ask for an
+  latched this chip. A calibration turns both axes at once, each by its whole travel and
+  a little more into the stop, wherever the head was: the chip cannot tell when a stop is
+  met. The motor is switched off there, so the stop pushes the head back to where
+  it rests, and steps are counted from that. The count drifts if steps are missed, so a board can ask for an
   axis to be calibrated again once it has turned `headRecalibrateSteps` (off by
   default) and the head has stood still for `headRecalibrateIdleMs` (30 s); the head
   then goes back to where it stood. A restart of majestic with no saved position
@@ -123,7 +131,7 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   release. A go-to of the whole pan travel takes longer than
   `ptz.presetMs`; the head goes on to the preset and reports its own motion.
   `day` and `night` pulse the filter coil for 300 ms with the motor
-  idle, between two segments of a move in progress, which then goes on. majestic's
+  idle: a move in progress stops for it and then goes on. majestic's
   night mode sends them at each switch. The chip times its steps from a 15 MHz clock the SoC provides; without
   it the chip answers on the bus and runs nothing, and the backend logs `no 15 MHz
   reference clock`, reports no motion, and refuses moves until a new start-up finds
@@ -142,8 +150,8 @@ A rate of 0 is the head's own.
 | `headPanCalibrateSpeed`, `headTiltCalibrateSpeed` | 0 | both | the seek's rate, steps/s, never faster than the top rate |
 | `headPanFrame`, `headTiltFrame` | 0 | gpiostep | steps that turn the picture by its whole width / height |
 | `headDevice`, `headAddress` | `/dev/i2c-2`, 0x10 | ms32006 | the chip's I2C bus and 7-bit address |
-| `headPanStartSpeed`, `headTiltStartSpeed` | 0 | ms32006 | the rate a move starts at, steps/s (350) |
-| `headRampSteps` | 600 | ms32006 | steps from the start rate to the top rate; 0 starts at speed |
+| `headPanStartSpeed`, `headTiltStartSpeed` | 0 | ms32006 | the rate a move starts and ends at, steps/s (350) |
+| `headRampSteps` | 600 | ms32006 | steps from the start rate to the top rate, and back; 0 runs at speed throughout |
 | `headCalibrateOver` | -1 | ms32006 | steps the seek runs past the travel; -1: the head's own |
 | `headRestore` | true | ms32006 | take the position the last run saved |
 | `headRecalibrateSteps`, `headRecalibrateIdleMs` | 0, 30000 | ms32006 | calibrate an axis again after this many steps, once the head has stood still this long |

@@ -394,7 +394,7 @@ const Setting SET_HEAD_TILT_START_SPEED = INT("headTiltStartSpeed", 0, 0, MS6_SP
 
 const Setting SET_HEAD_RAMP_STEPS = INT("headRampSteps", 600, 0, MS6_RAMP_MAX, "steps",
     "Head ramp", "ms32006 head: the steps over which a move goes from its start speed to its "
-    "speed. 0 starts every move at speed.");
+    "speed, and back before it ends. 0 runs every move at speed.");
 
 const Setting SET_HEAD_RESTORE = BOOL("headRestore", 1, "Restore the head's position",
     "ms32006 head: take the position the last run saved, rather than calibrate again.");

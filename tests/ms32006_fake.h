@@ -6,7 +6,8 @@
 // model time it was made at.
 //
 // What it models is what was seen on a camera: one register per transfer, the
-// reset, the GO bits that clear themselves, the status and counter registers,
+// reset, the GO bits that clear themselves, the one count an indexer queues
+// behind the one it runs, the status and counter registers,
 // the coil bits, and a chip with no reference clock that keeps what is written
 // and runs nothing. What it adds for the tests is said where it is added.
 
@@ -67,12 +68,12 @@ int fake_pulses(void);
 FakePulse fake_pulse_at(int i);
 
 // Things that must never happen: both coil bits at once, a coil bit set while
-// a motor runs, a GO or an arm register written for an indexer that is
-// stepping.
+// a motor runs, a GO for an indexer that already has a count queued (it would
+// replace that one), an indexer switched off while it is stepping.
 bool fake_coil_both(void);
 bool fake_coil_while_running(void);
-bool fake_go_while_running(void);
-bool fake_arm_while_running(void);
+bool fake_go_while_full(void);
+bool fake_off_while_running(void);
 
 // Whether the outputs of `axis` carry current. A GO energises them when the
 // arm register has its arm bit set, with a count or without one, and switches
@@ -88,7 +89,7 @@ void fake_place(int pan, int tilt);
 void fake_stops(int pan_travel, int tilt_travel);
 int fake_head(int axis);
 // A motor that stalls when started from rest above `hz`, or pushed more than
-// 150 steps per second faster than its last segment: it then runs its count
+// 175 steps per second faster than its last segment: it then runs its count
 // in the registers and the head stays where it is.
 void fake_stall_above(int axis, int hz);
 
@@ -100,6 +101,8 @@ void fake_fail_after(int transfers);
 void fake_fail_once_running(void);
 void fake_fail_once_arm_clear(void);
 void fake_stick(bool on);
+// Over temperature: the status says so, and counts run with the head standing.
+void fake_heat(bool on);
 // Every count takes `pct` percent of the time its period says (100: as it
 // says), as a chip whose clock runs slow would.
 void fake_late(int pct);
