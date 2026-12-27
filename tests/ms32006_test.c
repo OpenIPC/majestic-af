@@ -134,23 +134,18 @@ TEST arm_and_control_bytes(void) {
 TEST verbs_axes_and_direction_bits(void) {
     Ms6Config c;
     ms6_config_defaults(&c);
-    int axis, dir;
-    ASSERT(ms6_verb_axis(PTZ_LEFT, &axis, &dir));
-    ASSERT_EQ(MS6_PAN, axis);
-    ASSERT_EQ(-1, dir);
-    ASSERT_EQ(1, ms6_dir_bit(&c, axis, dir));
-    ASSERT(ms6_verb_axis(PTZ_RIGHT, &axis, &dir));
-    ASSERT_EQ(0, ms6_dir_bit(&c, axis, dir));
-    ASSERT(ms6_verb_axis(PTZ_UP, &axis, &dir));
-    ASSERT_EQ(MS6_TILT, axis);
-    ASSERT_EQ(1, dir);
-    ASSERT_EQ(1, ms6_dir_bit(&c, axis, dir));
-    ASSERT(ms6_verb_axis(PTZ_DOWN, &axis, &dir));
-    ASSERT_EQ(0, ms6_dir_bit(&c, axis, dir));
-    ASSERT_FALSE(ms6_verb_axis(PTZ_UPLEFT, &axis, &dir));
-    ASSERT_FALSE(ms6_verb_axis(PTZ_STOP, &axis, &dir));
-    ASSERT_FALSE(ms6_verb_axis(PTZ_TELE, &axis, &dir));
-    ASSERT_FALSE(ms6_verb_axis(PTZ_DAY, &axis, &dir));
+    int dir[MS6_AXES];
+    ASSERT(ms6_verb_dirs(PTZ_LEFT, dir));
+    ASSERT(dir[MS6_PAN] == -1 && dir[MS6_TILT] == 0);
+    ASSERT(ms6_verb_dirs(PTZ_DOWNRIGHT, dir));
+    ASSERT(dir[MS6_PAN] == 1 && dir[MS6_TILT] == -1);
+    ASSERT_EQ(1, ms6_dir_bit(&c, MS6_PAN, -1));
+    ASSERT_EQ(0, ms6_dir_bit(&c, MS6_PAN, 1));
+    ASSERT_EQ(1, ms6_dir_bit(&c, MS6_TILT, 1));
+    ASSERT_EQ(0, ms6_dir_bit(&c, MS6_TILT, -1));
+    ASSERT_FALSE(ms6_verb_dirs(PTZ_STOP, dir));
+    ASSERT_FALSE(ms6_verb_dirs(PTZ_TELE, dir));
+    ASSERT_FALSE(ms6_verb_dirs(PTZ_DAY, dir));
     PASS();
 }
 
@@ -546,6 +541,7 @@ static bool open_idle(void) {
 
 static void do_stop(void) { ACT.emit(PTZ_STOP, 0); }
 static void do_night(void) { ACT.emit(PTZ_NIGHT, 0); }
+static void heat(void) { fake_heat(true); }
 
 // The writes from `from` on must be exactly `want` (pairs of register, value).
 static int writes_match(int from, const unsigned char (*want)[2], int n) {
@@ -777,8 +773,6 @@ TEST a_count_while_turning_starts_from_the_position(void) {
 // The chip gets too hot in the middle of a move: the head has not gone where
 // the count says, so the axis is refused until the chip has cooled down and
 // the head was calibrated.
-static void heat(void) { fake_heat(true); }
-
 TEST too_hot_ends_the_move_and_the_position(void) {
     setup(TRAVEL, "3680 620\n");
     fake_place(3680, 620);
@@ -874,16 +868,90 @@ TEST a_counted_move_is_exact_and_inside_its_deadline(void) {
     PASS();
 }
 
-// A count on the other axis while one runs joins it: they run in turn.
-TEST counts_on_both_axes_run_in_turn(void) {
+// The model time from the first step of the runs logged to the last.
+static long long runs_ms(void) {
+    long long from = LLONG_MAX, to = 0;
+    for (int i = 0; i < fake_runs(); i++) {
+        FakeRun r = fake_run_at(i);
+        from = r.start_us < from ? r.start_us : from;
+        to = r.end_us > to ? r.end_us : to;
+    }
+    return (to - from) / 1000;
+}
+
+// A count on the other axis joins the one that runs, whether it comes at once
+// or later. The move is over when both are, and only then reported still.
+static void up_200(void) { ACT.move_steps(PTZ_UP, 200, 0); }
+
+TEST counts_on_both_axes_run_together(void) {
+    for (int late = 0; late < 2; late++) {
+        setup(TRAVEL, "3680 620\n");
+        fake_place(3680, 620);
+        ASSERT(open_idle());
+        fake_forget();
+        if (late) {
+            fake_at_ms(fake_now_ms() + 300, up_200);
+        }
+        ASSERT(ACT.move_steps(PTZ_RIGHT, 1000, 0));
+        if (!late) {
+            up_200();
+        }
+        wait_idle();
+        ASSERT_EQ(4680, fake_head(MS6_PAN));
+        ASSERT_EQ(820, fake_head(MS6_TILT));
+        ASSERT(runs_ms() < 850);   // pan alone takes 800 ms
+        ASSERT(released(MS6_PAN) && released(MS6_TILT));
+        ASSERT_EQ(2, reports());
+        ASSERT(rep[1].moving == 0 && rep[1].axis == -1);
+        ASSERT_FALSE(fake_go_while_full());
+        ASSERT(wait_pos(4680, 820));
+    }
+    PASS();
+}
+
+static volatile int limit_holding[MS6_AXES];
+static void look_at_limit(void) {
+    limit_holding[MS6_PAN] = fake_holding(MS6_PAN);
+    limit_holding[MS6_TILT] = fake_holding(MS6_TILT);
+}
+
+// A diagonal turns both axes, by the same count or until stopped. One that
+// meets its limit is switched off while the other goes on.
+TEST diagonals(void) {
     setup(TRAVEL, "3680 620\n");
     fake_place(3680, 620);
     ASSERT(open_idle());
-    ASSERT(ACT.move_steps(PTZ_RIGHT, 300, 0));
-    ASSERT(ACT.move_steps(PTZ_DOWN, 200, 0));
+    ASSERT(ACT.move_steps(PTZ_DOWNLEFT, 300, 0));
     wait_idle();
-    ASSERT_EQ(3980, fake_head(MS6_PAN));
-    ASSERT_EQ(420, fake_head(MS6_TILT));
+    ASSERT_EQ(3380, fake_head(MS6_PAN));
+    ASSERT_EQ(320, fake_head(MS6_TILT));
+    fake_at_ms(fake_now_ms() + 1400, look_at_limit);
+    fake_at_ms(fake_now_ms() + 1500, do_stop);
+    ASSERT(ACT.emit(PTZ_UPRIGHT, 0));
+    wait_idle();
+    ASSERT_EQ(1240, fake_head(MS6_TILT));
+    ASSERT(limit_holding[MS6_PAN]);
+    ASSERT_FALSE(limit_holding[MS6_TILT]);
+    ASSERT(fake_head(MS6_PAN) > 3380 + 2000);
+    ASSERT(wait_pos(fake_head(MS6_PAN), 1240));
+    ASSERT(released(MS6_PAN) && released(MS6_TILT));
+    PASS();
+}
+
+// One axis fails while both turn: the other stops from speed, so neither
+// position is kept.
+TEST a_fault_on_one_axis_withdraws_both(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_at_ms(fake_now_ms() + 300, heat);
+    ASSERT(ACT.move_steps(PTZ_UPLEFT, 600, 0));
+    wait_idle();
+    double p, t;
+    bool pk, tk;
+    ACT.position(&p, &t, &pk, &tk);
+    ASSERT_FALSE(pk || tk);
+    ASSERT(released(MS6_PAN) && released(MS6_TILT));
     PASS();
 }
 
@@ -1437,8 +1505,7 @@ TEST a_stopped_count_switches_its_motor_off(void) {
     PASS();
 }
 
-// A go-to moves one axis and then the other. The first is switched off when
-// its part is done, and the second when the head arrives.
+// A go-to moves both axes at once. Each is switched off when its part is done.
 TEST a_go_to_switches_each_motor_off(void) {
     setup(TRAVEL, "3680 620\n");
     fake_place(3680, 620);
@@ -1458,21 +1525,13 @@ TEST a_go_to_switches_each_motor_off(void) {
     ASSERT_EQ(1, arm_clears(MS6_TILT, 0));
     ASSERT(released(MS6_PAN));
     ASSERT(released(MS6_TILT));
-    int on[MS6_AXES] = {-1, -1}, off[MS6_AXES] = {-1, -1};
-    for (int i = 0; i < fake_writes(); i++) {
+    // Tilt has less far to go, and does not stand energised until pan is there.
+    int tilt_off = -1, last = fake_writes() - 1;
+    for (int i = 0; i <= last; i++) {
         FakeWrite w = fake_write_at(i);
-        for (int a = 0; a < MS6_AXES; a++) {
-            if (w.reg == MS6_REG_ARM(a) && w.val != 0 && on[a] < 0) {
-                on[a] = i;
-            }
-            if (w.reg == MS6_REG_ARM(a) && w.val == 0 && off[a] < 0) {
-                off[a] = i;
-            }
-        }
+        tilt_off = w.reg == MS6_REG_ARM(MS6_TILT) && w.val == 0 ? i : tilt_off;
     }
-    int first = on[MS6_PAN] < on[MS6_TILT] ? MS6_PAN : MS6_TILT;
-    ASSERT(on[first] >= 0 && off[first] > on[first]);
-    ASSERT(on[!first] > off[first]);
+    ASSERT(fake_write_at(last).us - fake_write_at(tilt_off).us > 200 * 1000);
     PASS();
 }
 
@@ -1529,7 +1588,7 @@ TEST a_stuck_chip_is_left_alone(void) {
     setup(TRAVEL, "3680 620\n");
     fake_place(3680, 620);
     ASSERT(open_idle());
-    fake_stick(true);
+    fake_stick(MS6_PAN);
     fake_forget();
     ASSERT(ACT.move_steps(PTZ_RIGHT, 500, 0));
     wait_idle();
@@ -1537,6 +1596,34 @@ TEST a_stuck_chip_is_left_alone(void) {
     ACT.close();
     ASSERT_EQ(0, arm_clears(MS6_PAN, 0));
     ASSERT(fake_holding(MS6_PAN));
+    PASS();
+}
+
+// The other motor is still switched off.
+TEST a_stuck_axis_leaves_the_other_switched_off(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_stick(MS6_PAN);
+    ASSERT(ACT.move_steps(PTZ_UPLEFT, 600, 12));
+    wait_idle();
+    ASSERT(logged("did not end a move"));
+    ASSERT(fake_holding(MS6_PAN));
+    ASSERT(released(MS6_TILT));
+    PASS();
+}
+
+// One transfer fails while the motor is switched off: tried again, and the
+// chip is not taken for silent.
+TEST a_lost_switch_off_is_tried_again(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_fail_arm_clears(1);
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 500, 0));
+    wait_idle();
+    ASSERT(released(MS6_PAN));
+    ASSERT(ACT.admits(PTZ_RIGHT));
     PASS();
 }
 
@@ -1556,8 +1643,9 @@ TEST a_read_lost_mid_count_waits_for_the_count_to_end(void) {
     PASS();
 }
 
-// The first axis of a go-to cannot be switched off: the count of the second
-// is dropped, so the chip answering again starts nothing.
+// The first axis of a go-to to arrive cannot be switched off: the other one's
+// count is dropped, so the chip answering again starts nothing, and that axis,
+// cut off while turning, waits for a calibration.
 TEST a_failed_switch_off_ends_the_go_to(void) {
     setup(TRAVEL, "3680 620\n");
     fake_place(3680, 620);
@@ -1568,7 +1656,7 @@ TEST a_failed_switch_off_ends_the_go_to(void) {
     wait_idle();
     ASSERT(ACT.move_steps(PTZ_DOWN, 300, 0));
     wait_idle();
-    fake_fail_once_arm_clear();
+    fake_fail_arm_clears(MS6_RELEASE_TRIES);
     ASSERT(ACT.preset(PTZ_PRESET_GO, 2));
     wait_idle();
     ASSERT(logged("stopped answering while the"));
@@ -1577,7 +1665,8 @@ TEST a_failed_switch_off_ends_the_go_to(void) {
     fake_advance_ms(20000);
     ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
     wait_idle();
-    ASSERT(ACT.admits(PTZ_RIGHT));
+    ASSERT(ACT.admits(PTZ_UP));
+    ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
     ASSERT_EQ(runs, fake_runs());
     PASS();
 }
@@ -1588,7 +1677,7 @@ TEST a_failed_start_up_switches_off_what_it_can(void) {
     setup(TRAVEL, NULL);
     fake_poke(MS6_REG_CTRL, MS6_ICR_NIGHT);
     fake_energise(MS6_TILT);
-    fake_fail_once_arm_clear();
+    fake_fail_arm_clears(MS6_RELEASE_TRIES);
     ASSERT_FALSE(ACT.open());
     ASSERT(released(MS6_TILT));
     ASSERT_EQ(0, fake_reg(MS6_REG_CTRL) & MS6_ICR_BITS);
@@ -1598,12 +1687,12 @@ TEST a_failed_start_up_switches_off_what_it_can(void) {
     PASS();
 }
 
-// What the head carries: pan, tilt, stop and the filter; no diagonals (one
-// axis runs at a time), no zoom or focus.
+// What the head carries: pan, tilt, the diagonals, stop and the filter; no
+// zoom or focus.
 TEST what_the_head_carries(void) {
     ASSERT(ACT.has(PTZ_LEFT) && ACT.has(PTZ_RIGHT) && ACT.has(PTZ_UP) && ACT.has(PTZ_DOWN));
     ASSERT(ACT.has(PTZ_STOP) && ACT.has(PTZ_DAY) && ACT.has(PTZ_NIGHT));
-    ASSERT_FALSE(ACT.has(PTZ_UPLEFT));
+    ASSERT(ACT.has(PTZ_UPLEFT) && ACT.has(PTZ_DOWNRIGHT));
     ASSERT_FALSE(ACT.has(PTZ_TELE));
     ASSERT_FALSE(ACT.has(PTZ_NEAR));
     ASSERT(ACT.honours_speed);
@@ -2158,7 +2247,9 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(too_hot_ends_the_move_and_the_position);
     RUN_TEST(speed_scales_the_step_rate);
     RUN_TEST(a_counted_move_is_exact_and_inside_its_deadline);
-    RUN_TEST(counts_on_both_axes_run_in_turn);
+    RUN_TEST(counts_on_both_axes_run_together);
+    RUN_TEST(diagonals);
+    RUN_TEST(a_fault_on_one_axis_withdraws_both);
     RUN_TEST(moves_are_clamped_at_the_stops);
     RUN_TEST(no_position_without_a_reference);
     RUN_TEST(the_saved_position_survives_a_move_that_counts_nothing);
@@ -2187,6 +2278,8 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(close_switches_the_motors_off);
     RUN_TEST(a_move_that_did_not_run_switches_its_motor_off);
     RUN_TEST(a_stuck_chip_is_left_alone);
+    RUN_TEST(a_stuck_axis_leaves_the_other_switched_off);
+    RUN_TEST(a_lost_switch_off_is_tried_again);
     RUN_TEST(a_read_lost_mid_count_waits_for_the_count_to_end);
     RUN_TEST(a_failed_switch_off_ends_the_go_to);
     RUN_TEST(a_failed_start_up_switches_off_what_it_can);

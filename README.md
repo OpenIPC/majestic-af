@@ -90,8 +90,8 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   module swept the head into its ends at load (`auto_test=1`, its default).
 - `ms32006` drives a pan/tilt head and an IR-cut filter from one MS32006 stepper
   driver (a TMI8150-family part) on I2C, with the register map the Reolink E340's
-  vendor firmware uses. Pan, tilt, day and night; outside a calibration one axis moves
-  at a time, so there are no diagonals. The `ptz.head*` keys (the table below) describe the chip and the
+  vendor firmware uses. Pan, tilt, the diagonals, day and night; both axes turn at
+  the same time. The `ptz.head*` keys (the table below) describe the chip and the
   head; with none set the chip is looked for on `/dev/i2c-2` at 0x10 and no travel
   is known. A move
   starts slow and climbs, since a tilt motor lifting the head stalls when started at
@@ -111,13 +111,13 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   latched this chip. A calibration turns both axes at once, each by its whole travel and
   a little more into the stop, wherever the head was: the chip cannot tell when a stop is
   met. The motor is switched off there, so the stop pushes the head back to where
-  it rests, and steps are counted from that. The count drifts if steps are missed, so a board can ask for an
-  axis to be calibrated again once it has turned `headRecalibrateSteps` (off by
+  it rests, and steps are counted from that. The count drifts if steps are missed, so a
+  board can ask for an axis to be calibrated again once it has turned `headRecalibrateSteps` (off by
   default) and the head has stood still for `headRecalibrateIdleMs` (30 s); the head
   then goes back to where it stood. A restart of majestic with no saved position
   calibrates it too. Where a travel is known the head has presets: a preset stores the
   counted position, in `/etc/ms32006.presets` (or `headPresetFile`), and a go-to drives
-  pan and then tilt back to it. Preset 1 is home: calibration ends there, and until an
+  pan and tilt back to it. Preset 1 is home: calibration ends there, and until an
   operator stores it, home is the middle of the travel. An operator can ask for a
   calibration at any time (`ptz` command `calibrate`, at `/ptz?move=calibrate`), offered as
   ` calibrate=1` on the capability line wherever an axis has a travel;

@@ -14,12 +14,14 @@
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static unsigned char regs[16];
 static long long now_us;
-static bool clock_on, device_ok, is_open, in_reset, stuck, hot;
+static bool clock_on, device_ok, is_open, in_reset, hot;
+static int stuck = -1;   // the axis whose counts do not end
 static unsigned char status_base;
 static char device[64];
 static int address;
 static int fail_in;
-static bool fail_running, fail_arm_clear;
+static bool fail_running;
+static int fail_arm_clears;
 static int late_pct;
 
 static struct {
@@ -76,7 +78,7 @@ static void end_run(int a) {
 // Bring the model up to its clock. Under mu.
 static void settle(void) {
     for (int a = 0; a < MS6_AXES; a++) {
-        while (ax[a].running && !stuck && now_us >= ax[a].end_us) {
+        while (ax[a].running && a != stuck && now_us >= ax[a].end_us) {
             long long at = ax[a].end_us;
             end_run(a);
             if (ax[a].queued) {
@@ -274,8 +276,9 @@ static bool f_write(unsigned char reg, unsigned char val) {
     pthread_mutex_lock(&mu);
     bool ok = is_open && !failing() && reg < 16;
     for (int a = 0; a < MS6_AXES && ok; a++) {
-        if (reg == MS6_REG_ARM(a) && val == 0 && fail_arm_clear) {
-            fail_arm_clear = ok = false;
+        if (reg == MS6_REG_ARM(a) && val == 0 && fail_arm_clears > 0) {
+            fail_arm_clears--;
+            ok = false;
         } else if (reg == MS6_REG_ARM(a) && val == 0 && ax[a].running) {
             arm_running = true;
         }
@@ -316,13 +319,15 @@ void fake_reset(void) {
     memset(hooks, 0, sizeof hooks);
     now_us = 0;
     clock_on = device_ok = true;
-    is_open = in_reset = stuck = hot = false;
+    is_open = in_reset = hot = false;
+    stuck = -1;
     status_base = MS6_ST_ALIVE;
     fail_in = -1;
     late_pct = 100;
     write_n = run_n = pulse_n = 0;
     coil_both = coil_running = go_full = arm_running = false;
-    fail_running = fail_arm_clear = false;
+    fail_running = false;
+    fail_arm_clears = 0;
     for (int a = 0; a < MS6_AXES; a++) {
         ax[a].last_end_us = LLONG_MIN / 2;
     }
@@ -499,9 +504,9 @@ void fake_fail_once_running(void) {
     pthread_mutex_unlock(&mu);
 }
 
-void fake_fail_once_arm_clear(void) {
+void fake_fail_arm_clears(int n) {
     pthread_mutex_lock(&mu);
-    fail_arm_clear = true;
+    fail_arm_clears = n;
     pthread_mutex_unlock(&mu);
 }
 
@@ -517,8 +522,8 @@ void fake_heat(bool on) {
     pthread_mutex_unlock(&mu);
 }
 
-void fake_stick(bool on) {
+void fake_stick(int axis) {
     pthread_mutex_lock(&mu);
-    stuck = on;
+    stuck = axis;
     pthread_mutex_unlock(&mu);
 }

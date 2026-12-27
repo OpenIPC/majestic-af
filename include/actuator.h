@@ -34,6 +34,9 @@ typedef struct Actuator {
     // it actually drives the motor; motion.c then says nothing, rather than
     // reporting from the verbs, which only say what was asked.
     bool reports_motion;
+    // True when counts on pan and tilt run at the same time. Two of them then
+    // take as long as the longer one, and otherwise as long as both added up.
+    bool axes_together;
     // True when emit() steps pan/tilt at the `speed` it is given (1..63, 63 the
     // board's top rate; 0 its configured rate, as before). Only such a backend
     // is handed a speed, and only then does the capability line offer one

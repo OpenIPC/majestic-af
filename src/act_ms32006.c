@@ -181,13 +181,11 @@ static bool s_thread_valid = false;
 static int s_run = 0;
 static bool s_open = false;
 static Ms6Config s_cfg;
-// What the last verbs armed, per axis. The head runs one axis at a time: a
-// count armed on the second axis waits for the first to finish.
+// What the last verbs armed, per axis. The two axes turn at the same time.
 static int s_dir[MS6_AXES];     // -1 left or down, +1 right or up, 0 still
 static int s_speed[MS6_AXES];   // 1..63, or 0 for the board's rate
 // Steps to go from s_pos on a counted move; -1 = until stopped.
 static int s_left[MS6_AXES] = {-1, -1};
-static int s_cur = MS6_PAN;     // the axis whose move is in progress
 static int s_pos[MS6_AXES];
 // Per axis, under s_mu. "known": s_pos is a physical position. "lost": a seek
 // did not finish, so the axis is refused moves until a calibration that does.
@@ -439,21 +437,19 @@ static int idle_wait(int axis) {
 // none.
 static bool s_armed[MS6_AXES];
 
+// The axis that did not end a count. It may still be stepping, so nothing is
+// written to it until majestic restarts. Touched as s_armed is.
+static bool s_stuck[MS6_AXES];
+
 // Switch the motor outputs of `axis` off: the count and the arm register
 // cleared, then the axis's GO bit added to the control register as read, coil
 // bits kept. On the camera this left the arm and control registers at 0 and
 // the head still. The count has to go too: the indexer runs a count with the
 // outputs off as well (datasheet, 2.7), so a count left in the register moves
 // its phase on while the motor stands, and the next move starts up to a few
-// steps off. A move given up on after a failed read may still be running, so
-// nothing is written until the indexer reads idle. False when it does not, and
-// when a transfer failed.
-static bool release(int axis) {
+// steps off. False when a transfer failed.
+static bool outputs_off(int axis) {
     unsigned char rarm = MS6_REG_ARM(axis);
-    s_armed[axis] = false;
-    if (idle_wait(axis) != 0) {
-        return false;
-    }
     int ctrl;
     if (!io->write(MS6_REG_COUNT_LO(axis), 0) || !io->write(rarm, 0) ||
         (ctrl = io->read(MS6_REG_CTRL)) < 0 ||
@@ -470,6 +466,24 @@ static bool release(int axis) {
               axis_name(axis), back);
     }
     return true;
+}
+
+// outputs_off() for an axis at rest. A move given up on after a failed read may
+// still be running, so nothing is written until the indexer reads idle. A
+// failed transfer is tried again, because the motor would otherwise carry
+// current until the next move. False when it does not end, or keeps failing.
+static bool release(int axis) {
+    s_armed[axis] = false;
+    for (int i = 1;; i++) {
+        int b = idle_wait(axis);
+        if (b == 0 && outputs_off(axis)) {
+            return true;
+        }
+        if (b == 1 || i == MS6_RELEASE_TRIES) {
+            return false;
+        }
+        io->sleep_ms(MS6_POLL_MS);
+    }
 }
 
 // The start-up, both motors' outputs off, then the status registers, then the
@@ -716,6 +730,19 @@ static enum Ran move_poll(Move *m, NextSegment next, int tell, bool *ended, long
     return RAN_OK;
 }
 
+// Begin the move if it is new, and keep the chip's queue for it full: the other
+// axis takes a while on the bus.
+static enum Ran turn(Move *m, bool begin, NextSegment next, int tell, bool *ended,
+                     long *wait_ms) {
+    enum Ran r = begin ? move_begin(m) : RAN_OK;
+    *ended = false;
+    *wait_ms = 0;
+    while (r == RAN_OK && !*ended && *wait_ms == 0) {
+        r = move_poll(m, next, tell, ended, wait_ms);
+    }
+    return r;
+}
+
 // Every move asked for ends. One left queued when the chip stops answering
 // would start by itself after the reprobe a later verb sets off. Under s_mu.
 static void end_moves_locked(void) {
@@ -743,6 +770,7 @@ static void fault_locked(int axis, enum Ran r) {
         break;
     default:
         s_health = MS6_STUCK;
+        s_stuck[axis] = true;
         s_known[axis] = false;
         break;
     }
@@ -891,11 +919,7 @@ static void calibrate(void) {
             }
             bool ended = false;
             long w = 0;
-            enum Ran r = begin[a] ? move_begin(&m[a]) : RAN_OK;
-            // Until its queue is full: the other axis takes a while on the bus.
-            while (r == RAN_OK && !ended && w == 0) {
-                r = move_poll(&m[a], next_seek_segment, -1, &ended, &w);
-            }
+            enum Ran r = turn(&m[a], begin[a], next_seek_segment, -1, &ended, &w);
             wait = w < wait ? w : wait;
             if (r == RAN_OK && !ended) {
                 continue;
@@ -1109,6 +1133,9 @@ static void count_moved_locked(Move *m) {
     }
 }
 
+// Something that needs both motors at rest is waiting. Under s_mu.
+static bool interrupted_locked(void) { return s_coil || s_goto || s_calibrate_asked; }
+
 // The next segment of the move the verbs asked for, read afresh each time: a
 // stop, another direction or anything that needs the motor at rest brakes it.
 static Ms6Segment next_verb_segment(Move *m) {
@@ -1118,7 +1145,7 @@ static Ms6Segment next_verb_segment(Move *m) {
     int ahead = m->given - m->done;
     int brake = ms6_brake_steps(&s_cfg, a, m->hz);
     int left = brake;
-    if (s_run && s_dir[a] == m->dir && !s_coil && !s_goto && !s_calibrate_asked) {
+    if (s_run && s_dir[a] == m->dir && !interrupted_locked()) {
         left = steps_to_go_locked(a, m->dir);
         left = left < 0 ? -1 : left > ahead ? left - ahead : 0;
         if (left >= 0 && brake > left + MS6_BRAKE_SPARE) {
@@ -1133,18 +1160,103 @@ static Ms6Segment next_verb_segment(Move *m) {
     return s;
 }
 
-// One move of the verbs, from rest to rest. Without s_mu.
-static enum Ran run_move(int axis, int dir) {
-    Move m = {.axis = axis, .dir = dir};
-    enum Ran r = move_begin(&m);
-    for (bool ended = false; r == RAN_OK && !ended;) {
-        long wait = 0;
-        r = move_poll(&m, next_verb_segment, axis, &ended, &wait);
-        if (r == RAN_OK && !ended && wait > 0) {
+// Whether the verbs want `axis` to turn and it can: one at its limit is not
+// asked again. Under s_mu.
+static bool movable_locked(int axis) {
+    int dir = s_dir[axis];
+    if (!dir) {
+        return false;
+    }
+    if (steps_to_go_locked(axis, dir) == 0) {
+        bool *said = &s_limit_said[axis][dir > 0];
+        if (!*said) {
+            log_i("ms32006: %s at its limit", axis_name(axis));
+            *said = true;
+        }
+        s_dir[axis] = 0;
+        s_left[axis] = -1;
+        return false;
+    }
+    s_limit_said[axis][dir < 0] = false;
+    return true;
+}
+
+// release(), and the chip taken for silent when it fails. Without s_mu.
+static bool switch_off(int axis) {
+    bool ok = release(axis);
+    pthread_mutex_lock(&s_mu);
+    if (!ok && s_health == MS6_HEALTHY) {
+        end_moves_locked();
+        s_health = MS6_SILENT;
+        s_probe_at = io->now_ms();
+        log_e("ms32006: the chip stopped answering while the %s motor was switched off",
+              axis_name(axis));
+    }
+    pthread_mutex_unlock(&s_mu);
+    return ok;
+}
+
+// The moves of the verbs, both axes at the same time, until both are at rest
+// and nothing more is asked of them, or something needs them at rest. An axis
+// asked for while the other turns joins it. Without s_mu.
+static void run_moves(void) {
+    Move m[MS6_AXES];
+    bool on[MS6_AXES] = {false, false};
+    for (;;) {
+        bool begin[MS6_AXES];
+        pthread_mutex_lock(&s_mu);
+        bool hold = !s_run || interrupted_locked();
+        for (int a = 0; a < MS6_AXES; a++) {
+            begin[a] = !on[a] && !hold && movable_locked(a);
+            if (begin[a]) {
+                m[a] = (Move){.axis = a, .dir = s_dir[a]};
+                on[a] = true;
+            }
+        }
+        pthread_mutex_unlock(&s_mu);
+        if (!on[MS6_PAN] && !on[MS6_TILT]) {
+            return;
+        }
+        long wait = MS6_SEGMENT_MS;
+        for (int a = 0; a < MS6_AXES; a++) {
+            if (on[a]) {
+                bool ended = false;
+                long w = 0;
+                enum Ran r =
+                    turn(&m[a], begin[a], next_verb_segment, on[!a] ? -1 : a, &ended, &w);
+                wait = w < wait ? w : wait;
+                if (r == RAN_OK && !ended) {
+                    continue;
+                }
+                on[a] = false;
+                wait = 0;
+                if (r == RAN_OK) {
+                    continue;   // the next pass begins it again or switches it off
+                }
+                pthread_mutex_lock(&s_mu);
+                fault_locked(a, r);
+                pthread_mutex_unlock(&s_mu);
+            } else {
+                pthread_mutex_lock(&s_mu);
+                bool idle = s_armed[a] && !s_dir[a];
+                pthread_mutex_unlock(&s_mu);
+                if (!idle || switch_off(a)) {
+                    continue;
+                }
+            }
+            // The other axis gets no more segments and stops from speed.
+            if (on[!a] && m[!a].given > m[!a].done) {
+                pthread_mutex_lock(&s_mu);
+                s_known[!a] = false;
+                s_lost[!a] = limited(!a);
+                pthread_mutex_unlock(&s_mu);
+            }
+            return;
+        }
+        if (wait > 0) {
             io->sleep_ms(wait);
         }
     }
-    return r;
 }
 
 static void *step_thread(void *arg) {
@@ -1196,24 +1308,15 @@ static void *step_thread(void *arg) {
             continue;
         }
         // An axis that still holds a direction has its move interrupted by a
-        // filter pulse and keeps its outputs on. A stuck chip may still be
-        // stepping, and nothing is written to it.
+        // filter pulse and keeps its outputs on.
         int idle = -1;
         for (int a = 0; a < MS6_AXES && idle < 0; a++) {
-            idle = s_armed[a] && !s_dir[a] ? a : -1;
+            idle = s_armed[a] && !s_dir[a] && !s_stuck[a] ? a : -1;
         }
-        if (idle >= 0 && s_health != MS6_STUCK) {
-            bool healthy = s_health == MS6_HEALTHY;
+        if (idle >= 0) {
             pthread_mutex_unlock(&s_mu);
-            bool ok = release(idle);
+            switch_off(idle);
             pthread_mutex_lock(&s_mu);
-            if (!ok && healthy && s_health == MS6_HEALTHY) {
-                end_moves_locked();
-                s_health = MS6_SILENT;
-                s_probe_at = io->now_ms();
-                log_e("ms32006: the chip stopped answering while the %s motor was switched off",
-                      axis_name(idle));
-            }
             continue;
         }
         if (s_coil && s_health == MS6_HEALTHY) {
@@ -1242,12 +1345,7 @@ static void *step_thread(void *arg) {
             goto_locked();
             continue;
         }
-        if (!s_dir[s_cur] && s_dir[!s_cur]) {
-            s_cur = !s_cur;
-        }
-        int axis = s_cur;
-        int dir = s_dir[axis];
-        if (!dir || s_health != MS6_HEALTHY) {
+        if (s_health != MS6_HEALTHY || (!s_dir[MS6_PAN] && !s_dir[MS6_TILT])) {
             if (s_told_moving) {
                 // The head has stopped. Said outside s_mu, then the loop
                 // looks again: a new verb may have arrived meanwhile.
@@ -1280,25 +1378,15 @@ static void *step_thread(void *arg) {
             ms6_test_waiting(false);
             continue;
         }
-        if (steps_to_go_locked(axis, dir) == 0) {
-            bool *said = &s_limit_said[axis][dir > 0];
-            if (!*said) {
-                log_i("ms32006: %s at its limit", axis_name(axis));
-                *said = true;
-            }
-            s_dir[axis] = 0;
-            s_left[axis] = -1;
-            continue;
-        }
-        s_limit_said[axis][dir < 0] = false;
-        forget_saved_pos();
-        s_in_move = true;
-        pthread_mutex_unlock(&s_mu);
-        enum Ran r = run_move(axis, dir);
-        pthread_mutex_lock(&s_mu);
-        s_in_move = false;
-        if (r != RAN_OK) {
-            fault_locked(axis, r);
+        bool any_move = movable_locked(MS6_PAN);
+        any_move = movable_locked(MS6_TILT) || any_move;
+        if (any_move) {
+            forget_saved_pos();
+            s_in_move = true;
+            pthread_mutex_unlock(&s_mu);
+            run_moves();
+            pthread_mutex_lock(&s_mu);
+            s_in_move = false;
         }
     }
     if (s_dirty) {
@@ -1373,6 +1461,7 @@ static bool ms6_open(void) {
     s_travelled[MS6_PAN] = s_travelled[MS6_TILT] = 0;
     s_moved_at = io->now_ms();
     s_health = MS6_HEALTHY;
+    s_stuck[MS6_PAN] = s_stuck[MS6_TILT] = false;
     s_probe_wanted = false;
     s_dirty = s_pos_saved = false;
     s_run = 1;
@@ -1414,9 +1503,10 @@ static void ms6_close(void) {
     pthread_mutex_lock(&s_mu);
     if (s_open) {
         coil_rest();   // whatever happened, the coil is not left carrying current
-        if (s_health != MS6_STUCK) {
-            release(MS6_PAN);
-            release(MS6_TILT);
+        for (int a = 0; a < MS6_AXES; a++) {
+            if (!s_stuck[a]) {
+                release(a);
+            }
         }
         io->close();
         s_open = false;
@@ -1443,24 +1533,32 @@ static bool usable_locked(void) {
     return true;
 }
 
+// Whether an axis the verb turns has no position to be trusted. Under s_mu.
+static bool verb_lost_locked(const int dir[MS6_AXES]) {
+    return (dir[MS6_PAN] && s_lost[MS6_PAN]) || (dir[MS6_TILT] && s_lost[MS6_TILT]);
+}
+
 // Arm a direction (steps < 0: until stopped) or a counted move, counted from
 // the position as reported now: next_verb_segment() makes up for the steps a
-// move in progress still takes to stop or turn round. A counted move leaves a count still running on the other axis alone, and the two run
-// one after the other; anything else replaces what both axes were doing.
-// Under s_mu; false when the verb has nowhere to go.
+// move in progress still takes to stop or turn round. A diagonal arms both
+// axes, each by `steps`. A counted move leaves a count still running on the
+// other axis alone, and the two run together; anything else replaces what both
+// axes were doing. Under s_mu; false when the verb has nowhere to go.
 static bool arm_locked(enum PtzVerb v, int speed, int steps) {
-    int axis, dir;
-    if (!ms6_verb_axis(v, &axis, &dir) || !usable_locked() || s_lost[axis]) {
+    int dir[MS6_AXES];
+    if (!ms6_verb_dirs(v, dir) || !usable_locked() || verb_lost_locked(dir)) {
         return false;
     }
-    int other = !axis;
-    if (!(steps > 0 && s_dir[other] && s_left[other] >= 0)) {
-        s_dir[other] = 0;
-        s_left[other] = -1;
+    for (int a = 0; a < MS6_AXES; a++) {
+        if (dir[a]) {
+            s_dir[a] = dir[a];
+            s_left[a] = steps > 0 ? steps : -1;
+            s_speed[a] = speed;
+        } else if (!(steps > 0 && s_dir[a] && s_left[a] >= 0)) {
+            s_dir[a] = 0;
+            s_left[a] = -1;
+        }
     }
-    s_dir[axis] = dir;
-    s_left[axis] = steps > 0 ? steps : -1;
-    s_speed[axis] = speed;
     return true;
 }
 
@@ -1481,9 +1579,10 @@ static bool ms6_emit(enum PtzVerb v, int speed) {
             s_calibrate_cancel = true;
         }
     } else if (v == PTZ_DAY || v == PTZ_NIGHT) {
-        // The move in progress brakes for the pulse and goes on after it. Night mode sends this verb in the middle of a move
-        // that motion.c goes on tracking, and an operator's day or night ends
-        // the move through motion.c, which stops it at that verb's deadline.
+        // The move in progress brakes for the pulse and goes on after it.
+        // Night mode sends this verb in the middle of a move that motion.c goes
+        // on tracking, and an operator's day or night ends the move through
+        // motion.c, which stops it at that verb's deadline.
         // The pulse runs to its end: a stop does not cut it short, which
         // could leave the filter halfway. Night mode sends the verb once per
         // switch, so during start-up or a calibration it is kept and pulsed
@@ -1513,9 +1612,13 @@ static bool ms6_move_steps(enum PtzVerb v, int steps, int speed) {
 }
 
 static long ms6_step_time(enum PtzVerb v, int speed) {
-    int axis, dir;
+    int dir[MS6_AXES];
+    long ms = 0;
     pthread_mutex_lock(&s_mu);
-    long ms = ms6_verb_axis(v, &axis, &dir) ? ms6_step_ms(&s_cfg, axis, speed) : 0;
+    for (int a = 0; a < MS6_AXES && ms6_verb_dirs(v, dir); a++) {
+        long per = dir[a] ? ms6_step_ms(&s_cfg, a, speed) : 0;
+        ms = per > ms ? per : ms;
+    }
     pthread_mutex_unlock(&s_mu);
     return ms;
 }
@@ -1547,7 +1650,7 @@ static bool ms6_position(double *pan, double *tilt, bool *pan_known, bool *tilt_
 
 // A preset holds the position of each axis that has one counted. A go-to
 // stops the head and drives each such axis back to it as one counted move,
-// pan and then tilt (goto_locked). An axis with no position now, or none in
+// both at the same time (goto_locked). An axis with no position now, or none in
 // the preset, stays where it is. A preset is set only with no move on the
 // chip, so the position it takes is where the head is.
 static bool ms6_preset(enum PtzPresetOp op, int n) {
@@ -1604,12 +1707,12 @@ static bool ms6_has_presets(void) {
 }
 
 static bool ms6_has(enum PtzVerb v) {
-    int axis, dir;
-    return v == PTZ_STOP || v == PTZ_DAY || v == PTZ_NIGHT || ms6_verb_axis(v, &axis, &dir);
+    int dir[MS6_AXES];
+    return v == PTZ_STOP || v == PTZ_DAY || v == PTZ_NIGHT || ms6_verb_dirs(v, dir);
 }
 
 static bool ms6_admits(enum PtzVerb v) {
-    int axis, dir;
+    int dir[MS6_AXES];
     if (v == PTZ_STOP) {
         return true;
     }
@@ -1617,7 +1720,7 @@ static bool ms6_admits(enum PtzVerb v) {
     // Day and night are kept through start-up and calibration (ms6_emit), so
     // they are admitted then as well.
     bool held = (v == PTZ_DAY || v == PTZ_NIGHT) && s_open && (s_starting || calibrating_locked());
-    bool ok = held || (usable_locked() && !(ms6_verb_axis(v, &axis, &dir) && s_lost[axis]));
+    bool ok = held || (usable_locked() && !(ms6_verb_dirs(v, dir) && verb_lost_locked(dir)));
     pthread_mutex_unlock(&s_mu);
     return ok;
 }
@@ -1711,6 +1814,7 @@ static int ms6_fd_none(void) { return -1; }        // no UART, so no zoom reader
 const Actuator act_ms32006 = {
     .name = "ms32006",
     .reports_motion = true,
+    .axes_together = true,
     .ircut_follows_night = true,   // the filter coil is on this chip
     .honours_speed = true,
     .proto_name = ms6_proto_name,

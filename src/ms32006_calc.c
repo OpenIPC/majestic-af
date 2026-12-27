@@ -143,14 +143,8 @@ const char *ms6_health_text(enum Ms6Health h) {
     }
 }
 
-bool ms6_verb_axis(enum PtzVerb v, int *axis, int *dir) {
-    int pan, tilt;
-    if (!ptz_verb_dirs(v, &pan, &tilt) || (pan && tilt) || (!pan && !tilt)) {
-        return false;
-    }
-    *axis = pan ? MS6_PAN : MS6_TILT;
-    *dir = pan ? pan : tilt;
-    return true;
+bool ms6_verb_dirs(enum PtzVerb v, int dir[MS6_AXES]) {
+    return ptz_verb_dirs(v, &dir[MS6_PAN], &dir[MS6_TILT]) && (dir[MS6_PAN] || dir[MS6_TILT]);
 }
 
 int ms6_dir_bit(const Ms6Config *c, int axis, int dir) {

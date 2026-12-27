@@ -102,8 +102,8 @@ typedef struct Ms6Config {
     // when no speed is asked for, and what speed 63 means.
     int speed[MS6_AXES];
     // The rate a move starts and ends at, and the steps the axis takes from
-    // there to the fastest rate set for it. The acceleration that gives is used for every
-    // change of rate. ramp_steps 0 changes the rate at once.
+    // there to the fastest rate set for it. The acceleration that gives is
+    // used for every change of rate. ramp_steps 0 changes the rate at once.
     int start_speed[MS6_AXES];
     int ramp_steps;
     // Calibration drives each axis into its mechanical stop, which is the only
@@ -153,9 +153,9 @@ unsigned char ms6_count_lo(int count);
 
 // The control register as read with the GO bit of `axis` and no other: a GO
 // bit reads as set while its count runs, and written back it would queue that
-// count again. And as read with one coil bit (or none: 0) in place of whatever coil bits it had; asked
-// for both, it clears both. A GO never touches the coil bits and a coil write
-// never touches a GO bit.
+// count again. And as read with one coil bit (or none: 0) in place of whatever
+// coil bits it had; asked for both, it clears both. A GO never touches the coil
+// bits and a coil write never touches a GO bit.
 unsigned char ms6_ctrl_go(unsigned char ctrl, int axis);
 unsigned char ms6_ctrl_coil(unsigned char ctrl, unsigned char coil);
 
@@ -174,10 +174,10 @@ bool ms6_status_running(int status);
 // What the chip's state means for the head, for the log.
 const char *ms6_health_text(enum Ms6Health h);
 
-// verb -> the axis it turns and which way in position terms: -1 left or
-// down, +1 right or up. False for stop, for the diagonals (the head runs one
-// axis at a time) and for every verb a pan/tilt head does not carry.
-bool ms6_verb_axis(enum PtzVerb v, int *axis, int *dir);
+// verb -> which way it turns each axis in position terms: -1 left or down, +1
+// right or up, 0 not at all. False for stop and for every verb a pan/tilt head
+// does not carry.
+bool ms6_verb_dirs(enum PtzVerb v, int dir[MS6_AXES]);
 
 // The direction bit for a move of `axis` toward `dir` (as above) on this board.
 int ms6_dir_bit(const Ms6Config *c, int axis, int dir);
@@ -248,6 +248,8 @@ int ms6_seek_steps(const Ms6Config *c, int axis);
 // up to MS6_STUCK_MS for the indexer to read idle before it is started.
 #define MS6_STUCK_TIMES 4
 #define MS6_STUCK_MS 1000
+// How many times switching a motor off is tried when a transfer fails.
+#define MS6_RELEASE_TRIES 3
 // What a move may take beyond those: the transfers that start it, and the
 // last look at the chip once a wait is over.
 #define MS6_MOVE_SLACK_MS 100
