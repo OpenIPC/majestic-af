@@ -20,7 +20,7 @@ static unsigned char status_base;
 static char device[64];
 static int address;
 static int fail_in;
-static bool fail_running;
+static int fail_running;
 static int fail_arm_clears;
 static int late_pct;
 
@@ -218,7 +218,7 @@ static void write_mode(unsigned char val) {
 
 static bool failing(void) {
     if (fail_running && any_running()) {
-        fail_running = false;
+        fail_running--;
         return true;
     }
     if (fail_in < 0) {
@@ -326,7 +326,7 @@ void fake_reset(void) {
     late_pct = 100;
     write_n = run_n = pulse_n = 0;
     coil_both = coil_running = go_full = arm_running = false;
-    fail_running = false;
+    fail_running = 0;
     fail_arm_clears = 0;
     for (int a = 0; a < MS6_AXES; a++) {
         ax[a].last_end_us = LLONG_MIN / 2;
@@ -498,9 +498,9 @@ void fake_fail_after(int transfers) {
     pthread_mutex_unlock(&mu);
 }
 
-void fake_fail_once_running(void) {
+void fake_fail_running(int n) {
     pthread_mutex_lock(&mu);
-    fail_running = true;
+    fail_running = n;
     pthread_mutex_unlock(&mu);
 }
 

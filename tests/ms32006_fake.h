@@ -96,9 +96,9 @@ void fake_stall_above(int axis, int hz);
 // Faults. The bus fails every transfer after `transfers` more (-1: never). A
 // stuck chip never ends a count.
 void fake_fail_after(int transfers);
-// One transfer fails and the bus works again: the next one made while a count
+// `n` transfers fail and the bus works again: the next ones made while a count
 // runs. And the next `n` writes of 0 to an arm register fail.
-void fake_fail_once_running(void);
+void fake_fail_running(int n);
 void fake_fail_arm_clears(int n);
 void fake_stick(int axis);
 // Over temperature: the status says so, and counts run with the head standing.

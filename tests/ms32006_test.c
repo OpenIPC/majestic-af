@@ -1683,13 +1683,28 @@ TEST a_lost_switch_off_is_tried_again(void) {
     PASS();
 }
 
+// A transfer lost on the bus costs nothing.
+TEST a_lost_transfer_is_tried_again(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_fail_running(MS6_TRIES - 1);
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 500, 0));
+    wait_idle();
+    ASSERT_FALSE(logged("does not answer"));
+    ASSERT_EQ(4180, fake_head(MS6_PAN));
+    ASSERT(ACT.admits(PTZ_RIGHT));
+    ASSERT(wait_pos(4180, 620));
+    PASS();
+}
+
 // One read fails while a count runs and the bus works again: the motor is
 // switched off only once the count has ended.
 TEST a_read_lost_mid_count_waits_for_the_count_to_end(void) {
     setup(TRAVEL, "3680 620\n");
     fake_place(3680, 620);
     ASSERT(open_idle());
-    fake_fail_once_running();
+    fake_fail_running(MS6_TRIES);
     ASSERT(ACT.move_steps(PTZ_RIGHT, 500, 0));
     wait_idle();
     ASSERT(logged("does not answer"));
@@ -1712,7 +1727,7 @@ TEST a_failed_switch_off_ends_the_go_to(void) {
     wait_idle();
     ASSERT(ACT.move_steps(PTZ_DOWN, 300, 0));
     wait_idle();
-    fake_fail_arm_clears(MS6_RELEASE_TRIES);
+    fake_fail_arm_clears(MS6_TRIES);
     ASSERT(ACT.preset(PTZ_PRESET_GO, 2));
     wait_idle();
     ASSERT(logged("stopped answering while the"));
@@ -1733,7 +1748,7 @@ TEST a_failed_start_up_switches_off_what_it_can(void) {
     setup(TRAVEL, NULL);
     fake_poke(MS6_REG_CTRL, MS6_ICR_NIGHT);
     fake_energise(MS6_TILT);
-    fake_fail_arm_clears(MS6_RELEASE_TRIES);
+    fake_fail_arm_clears(MS6_TRIES);
     ASSERT_FALSE(ACT.open());
     ASSERT(released(MS6_TILT));
     ASSERT_EQ(0, fake_reg(MS6_REG_CTRL) & MS6_ICR_BITS);
@@ -2339,6 +2354,7 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(a_chip_stuck_late_is_noticed_soon);
     RUN_TEST(a_stuck_axis_leaves_the_other_switched_off);
     RUN_TEST(a_lost_switch_off_is_tried_again);
+    RUN_TEST(a_lost_transfer_is_tried_again);
     RUN_TEST(a_read_lost_mid_count_waits_for_the_count_to_end);
     RUN_TEST(a_failed_switch_off_ends_the_go_to);
     RUN_TEST(a_failed_start_up_switches_off_what_it_can);

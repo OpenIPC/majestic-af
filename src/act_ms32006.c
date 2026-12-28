@@ -375,18 +375,39 @@ static void save_presets(const int (*set)[MS6_AXES]) {
 // thread with s_mu released, or in open() and close() while there is no
 // thread.
 
+// A transfer of a move, tried again when it fails: one lost on the bus would
+// cost the axis its position. Not for a GO, which the chip may have taken: a
+// second one could queue the count twice.
+static int read_again(unsigned char reg) {
+    int v = io->read(reg);
+    for (int i = 1; v < 0 && i < MS6_TRIES; i++) {
+        io->sleep_ms(MS6_POLL_MS);
+        v = io->read(reg);
+    }
+    return v;
+}
+
+static bool write_again(unsigned char reg, unsigned char val) {
+    bool ok = io->write(reg, val);
+    for (int i = 1; !ok && i < MS6_TRIES; i++) {
+        io->sleep_ms(MS6_POLL_MS);
+        ok = io->write(reg, val);
+    }
+    return ok;
+}
+
 static bool set_rate(int axis, int hz) {
     unsigned char lo, hi;
     ms6_period_bytes(hz, 0, &lo, &hi);
-    if (!io->write(MS6_REG_PERIOD_LO(axis), lo)) {
+    if (!write_again(MS6_REG_PERIOD_LO(axis), lo)) {
         return false;
     }
-    int old = io->read(MS6_REG_PERIOD_HI(axis));
+    int old = read_again(MS6_REG_PERIOD_HI(axis));
     if (old < 0) {
         return false;
     }
     ms6_period_bytes(hz, (unsigned char)old, &lo, &hi);
-    return io->write(MS6_REG_PERIOD_HI(axis), hi);
+    return write_again(MS6_REG_PERIOD_HI(axis), hi);
 }
 
 // The start-up the vendor firmware issues once: a reset, the run bit, each
@@ -432,8 +453,8 @@ static bool coil_rest(void) {
 
 // Whether the indexer of `axis` is busy: 1, 0, or -1 when it cannot be read.
 static int busy(int axis) {
-    int ctrl = io->read(MS6_REG_CTRL);
-    int st = io->read(MS6_REG_STATUS(axis));
+    int ctrl = read_again(MS6_REG_CTRL);
+    int st = read_again(MS6_REG_STATUS(axis));
     if (ctrl < 0 || st < 0) {
         return -1;
     }
@@ -497,7 +518,7 @@ static bool release(int axis) {
         if (b == 0 && outputs_off(axis)) {
             return true;
         }
-        if (b == 1 || i == MS6_RELEASE_TRIES) {
+        if (b == 1 || i == MS6_TRIES) {
             return false;
         }
         io->sleep_ms(MS6_POLL_MS);
@@ -551,16 +572,16 @@ static bool coil_pulse(unsigned char coil) {
 // back when that count has ended by now, and `dry` set: it would start the
 // motor from rest at the rate of one that turns.
 static bool fire(int axis, bool *dry) {
-    int mode = io->read(MS6_REG_MODE);
-    if (mode < 0 || !io->write(MS6_REG_MODE, (unsigned char)(mode | MS6_MODE_ON | MS6_MODE_RUN))) {
+    int mode = read_again(MS6_REG_MODE);
+    if (mode < 0 || !write_again(MS6_REG_MODE, (unsigned char)(mode | MS6_MODE_ON | MS6_MODE_RUN))) {
         return false;
     }
-    int ctrl = io->read(MS6_REG_CTRL);
+    int ctrl = read_again(MS6_REG_CTRL);
     if (ctrl < 0) {
         return false;
     }
     if (dry) {
-        int st = io->read(MS6_REG_STATUS(axis));
+        int st = read_again(MS6_REG_STATUS(axis));
         *dry = !ms6_status_running(st);
         if (st < 0 || *dry) {
             return st >= 0;
@@ -642,10 +663,10 @@ static enum Ran move_begin(Move *m) {
         return RAN_SILENT;
     }
     s_armed[m->axis] = true;
-    if (!io->write(MS6_REG_COUNT_LO(m->axis), 0) ||
-        !io->write(MS6_REG_ARM(m->axis),
-                   ms6_arm_byte(ms6_dir_bit(&s_cfg, m->axis, m->dir), 0)) ||
-        !fire(m->axis, NULL) || (m->counter = io->read(MS6_REG_COUNTER(m->axis))) < 0) {
+    if (!write_again(MS6_REG_COUNT_LO(m->axis), 0) ||
+        !write_again(MS6_REG_ARM(m->axis),
+                     ms6_arm_byte(ms6_dir_bit(&s_cfg, m->axis, m->dir), 0)) ||
+        !fire(m->axis, NULL) || (m->counter = read_again(MS6_REG_COUNTER(m->axis))) < 0) {
         return RAN_SILENT;
     }
     m->start_ms = io->now_ms();
@@ -658,9 +679,9 @@ static enum Ran move_begin(Move *m) {
 static bool move_give(Move *m, Ms6Segment s) {
     bool dry = false;
     if (!set_rate(m->axis, s.hz) ||
-        !io->write(MS6_REG_COUNT_LO(m->axis), ms6_count_lo(s.count)) ||
-        !io->write(MS6_REG_ARM(m->axis),
-                   ms6_arm_byte(ms6_dir_bit(&s_cfg, m->axis, m->dir), s.count)) ||
+        !write_again(MS6_REG_COUNT_LO(m->axis), ms6_count_lo(s.count)) ||
+        !write_again(MS6_REG_ARM(m->axis),
+                     ms6_arm_byte(ms6_dir_bit(&s_cfg, m->axis, m->dir), s.count)) ||
         !fire(m->axis, m->held > 0 ? &dry : NULL)) {
         return false;
     }
@@ -687,8 +708,8 @@ static bool move_give(Move *m, Ms6Segment s) {
 // move is reported to the core on `tell` (an axis, or -1) once it is seen
 // running.
 static enum Ran move_poll(Move *m, NextSegment next, int tell, bool *ended, long *wait_ms) {
-    int ctrl = io->read(MS6_REG_CTRL);
-    int st = io->read(MS6_REG_STATUS(m->axis));
+    int ctrl = read_again(MS6_REG_CTRL);
+    int st = read_again(MS6_REG_STATUS(m->axis));
     if (ctrl < 0 || st < 0) {
         return RAN_SILENT;
     }
@@ -701,7 +722,7 @@ static enum Ran move_poll(Move *m, NextSegment next, int tell, bool *ended, long
         // count ended before this look. The step counter tells them apart: it
         // ends on the low byte of the count, and a chip that did not run
         // leaves it alone.
-        int after = io->read(MS6_REG_COUNTER(m->axis));
+        int after = read_again(MS6_REG_COUNTER(m->axis));
         if (after < 0) {
             return RAN_SILENT;
         }

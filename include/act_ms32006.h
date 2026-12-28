@@ -254,8 +254,8 @@ int ms6_seek_steps(const Ms6Config *c, int axis);
 // up to MS6_STUCK_MS for the indexer to read idle before it is started.
 #define MS6_STUCK_TIMES 4
 #define MS6_STUCK_MS 1000
-// How many times switching a motor off is tried when a transfer fails.
-#define MS6_RELEASE_TRIES 3
+// How many times a transfer of a move, and switching a motor off, is tried.
+#define MS6_TRIES 3
 // What a move may take beyond those: the transfers that start it, and the
 // last look at the chip once a wait is over.
 #define MS6_MOVE_SLACK_MS 100
