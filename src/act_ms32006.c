@@ -191,6 +191,9 @@ static int s_pos[MS6_AXES];
 // did not finish, so the axis is refused moves until a calibration that does.
 static bool s_known[MS6_AXES];
 static bool s_lost[MS6_AXES];
+// Per axis, under s_mu: known, but steps may have been lost since. It is
+// calibrated once the head has stood still, and not saved until then.
+static bool s_slipped[MS6_AXES];
 static bool s_calibrating = false;
 static bool s_starting = false;
 static bool s_calibrate_cancel = false;
@@ -293,12 +296,14 @@ static bool write_atomic(const char *path, const char *text) {
 }
 
 static void save_pos(void) {
-    if (!s_known[MS6_PAN] && !s_known[MS6_TILT]) {
+    bool pan = s_known[MS6_PAN] && !s_slipped[MS6_PAN];
+    bool tilt = s_known[MS6_TILT] && !s_slipped[MS6_TILT];
+    if (!pan && !tilt) {
         return;
     }
     char text[32];
-    snprintf(text, sizeof text, "%d %d\n", s_known[MS6_PAN] ? s_pos[MS6_PAN] : -1,
-             s_known[MS6_TILT] ? s_pos[MS6_TILT] : -1);
+    snprintf(text, sizeof text, "%d %d\n", pan ? s_pos[MS6_PAN] : -1,
+             tilt ? s_pos[MS6_TILT] : -1);
     if (write_atomic(s_cfg.pos_file, text)) {
         s_pos_saved = true;
     }
@@ -608,6 +613,7 @@ typedef struct Move {
     long long since_ms;    // when the chip was last seen to end a segment, or given its first
     int counter;           // the chip's step counter before the first segment
     bool seen;             // seen running
+    bool slipped;          // stopped from speed, so steps may be lost
 } Move;
 
 // The next segment of a move, with a count of 0 when it needs no more.
@@ -724,6 +730,7 @@ static enum Ran move_poll(Move *m, NextSegment next, int tell, bool *ended, long
             log_w("ms32006: %s ran out of steps at %d steps/s; its position may be off",
                   axis_name(m->axis), m->hz);
             m->hz = 0;
+            m->slipped = true;
         }
         Ms6Segment s = next(m);
         if (s.count > 0) {
@@ -786,6 +793,22 @@ static void fault_locked(int axis, enum Ran r) {
           s_health == MS6_STUCK ? "It is left alone until majestic restarts"
                                 : "Every move is refused until it runs again");
     s_probe_at = io->now_ms();
+}
+
+// `axis` stopped from speed. A head that may calibrate unprompted does so once it
+// stands still. On another the position is withdrawn, as after a fault, so
+// the head is not driven into a stop on a wrong count. Under s_mu.
+static void slipped_locked(int axis) {
+    if (!s_known[axis] || !limited(axis)) {
+        return;
+    }
+    if (s_cfg.calibrate) {
+        s_slipped[axis] = true;
+    } else {
+        s_known[axis] = false;
+        s_lost[axis] = true;
+        log_w("ms32006: %s stays still after this move until it is calibrated", axis_name(axis));
+    }
 }
 
 static bool seek_wanted(void) {
@@ -884,7 +907,11 @@ static void cal_moved_locked(const Move *m) {
     s_pos[a] = s_cal_at[a];
     s_known[a] = true;
     s_lost[a] = false;
+    s_slipped[a] = false;
     s_travelled[a] = 0;
+    if (m->slipped) {
+        slipped_locked(a);
+    }
     // An extension during the move may have sent the axis on to home.
     s_cal_placed[a] = cal_target_locked(a) == s_cal_at[a];
 }
@@ -993,15 +1020,16 @@ static void goto_locked(void) {
     }
 }
 
-// Which axes are due a calibration by calibrate_after_steps. True when the
-// head has stood still long enough for it to start now; otherwise *wait_ms
-// is how much longer, or 0 when no axis is due. Under s_mu.
+// Which axes are due a calibration, by calibrate_after_steps or because they
+// slipped. True when the head has stood still long enough for it to start now;
+// otherwise *wait_ms is how much longer, or 0 when no axis is due. Under s_mu.
 static bool calibration_due_locked(bool due[MS6_AXES], long *wait_ms) {
     *wait_ms = 0;
     bool any = false;
     for (int a = 0; a < MS6_AXES; a++) {
-        due[a] = s_cfg.calibrate_after_steps > 0 && limited(a) && s_known[a] && !s_lost[a] &&
-                 s_travelled[a] >= s_cfg.calibrate_after_steps;
+        bool worn = s_cfg.calibrate_after_steps > 0 &&
+                    s_travelled[a] >= s_cfg.calibrate_after_steps;
+        due[a] = (worn || s_slipped[a]) && limited(a) && s_known[a] && !s_lost[a];
         any = any || due[a];
     }
     if (!any) {
@@ -1060,7 +1088,9 @@ static void recalibrate_locked(const bool due[MS6_AXES]) {
     int back[MS6_AXES];
     for (int a = 0; a < MS6_AXES; a++) {
         back[a] = due[a] ? s_pos[a] : -1;
-        if (due[a]) {
+        if (due[a] && s_slipped[a]) {
+            log_i("ms32006: %s may have lost steps", axis_name(a));
+        } else if (due[a]) {
             log_i("ms32006: %s has turned %ld steps since its last calibration", axis_name(a),
                   s_travelled[a]);
         }
@@ -1148,6 +1178,10 @@ static Ms6Segment next_verb_segment(Move *m) {
     int a = m->axis;
     pthread_mutex_lock(&s_mu);
     count_moved_locked(m);
+    if (m->slipped) {
+        m->slipped = false;
+        slipped_locked(a);
+    }
     int ahead = m->given - m->done;
     int brake = ms6_brake_steps(&s_cfg, a, m->hz);
     int left = brake;
@@ -1452,7 +1486,7 @@ static bool ms6_open(void) {
     // Where the head is is learned again on every open, from the saved
     // position or a seek, against the travel just loaded.
     for (int a = 0; a < MS6_AXES; a++) {
-        s_known[a] = s_lost[a] = false;
+        s_known[a] = s_lost[a] = s_slipped[a] = false;
         s_dir[a] = 0;
         s_left[a] = -1;
     }

@@ -114,8 +114,10 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   it rests, and steps are counted from that. The count drifts if steps are missed, so a
   board can ask for an axis to be calibrated again once it has turned `headRecalibrateSteps` (off by
   default) and the head has stood still for `headRecalibrateIdleMs` (30 s); the head
-  then goes back to where it stood. A restart of majestic with no saved position
-  calibrates it too. Where a travel is known the head has presets: a preset stores the
+  then goes back to where it stood. With `headCalibrate` set it does the same after a
+  move whose next segment came too late, which stops the motor from speed and can lose
+  steps; without it, the axis stays still until an operator calibrates it. A restart of
+  majestic with no saved position calibrates it too. Where a travel is known the head has presets: a preset stores the
   counted position, in `/etc/ms32006.presets` (or `headPresetFile`), and a go-to drives
   pan and tilt back to it. Preset 1 is home: calibration ends there, and until an
   operator stores it, home is the middle of the travel. An operator can ask for a

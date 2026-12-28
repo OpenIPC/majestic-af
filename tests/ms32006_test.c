@@ -787,6 +787,29 @@ TEST a_count_while_turning_starts_from_the_position(void) {
     PASS();
 }
 
+static void stall_200(void) { fake_advance_ms(200); }
+
+// A motor stopped from speed may have lost steps. The head finds its stops again
+// where it may do that by itself, and otherwise waits for an operator.
+TEST a_late_thread_costs_the_position(void) {
+    for (int i = 0; i < 2; i++) {
+        setup(i ? TRAVEL "headCalibrate=true\n" : TRAVEL, "3680 620\n");
+        fake_place(3680, 620);
+        fake_stops(7360, 1240);
+        ASSERT(open_idle());
+        fake_at_ms(fake_now_ms() + 700, stall_200);
+        ASSERT(ACT.move_steps(PTZ_RIGHT, 1500, 0));
+        wait_idle();
+        ASSERT(logged("ran out of steps"));
+        ASSERT_EQ(i == 1, logged("calibrated, at"));
+        ASSERT_EQ(i == 1, ACT.admits(PTZ_RIGHT));
+        ASSERT(ACT.admits(PTZ_UP));
+        ASSERT_EQ(5180, fake_head(MS6_PAN));
+        ASSERT(wait_pos(i ? 5180 : -1, 620));
+    }
+    PASS();
+}
+
 // The chip gets too hot in the middle of a move: the head has not gone where
 // the count says, so the axis is refused until the chip has cooled down and
 // the head was calibrated.
@@ -2278,6 +2301,7 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(a_stop_is_short_by_default);
     RUN_TEST(a_count_while_turning_starts_from_the_position);
     RUN_TEST(a_late_thread_restarts_from_the_ramp);
+    RUN_TEST(a_late_thread_costs_the_position);
     RUN_TEST(too_hot_ends_the_move_and_the_position);
     RUN_TEST(speed_scales_the_step_rate);
     RUN_TEST(a_counted_move_is_exact_and_inside_its_deadline);
