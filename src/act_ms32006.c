@@ -169,6 +169,19 @@ void ms32006_set_io(const Ms6Io *test_io) { io = test_io ? test_io : &real_io; }
 #define MS6_POLL_IDLE_MS 100
 
 static pthread_mutex_t s_mu = PTHREAD_MUTEX_INITIALIZER;
+
+// The stepping thread is real-time and shares s_mu with threads that are not.
+// One of those, preempted while it holds the lock, would keep the stepping
+// thread waiting past the segments on the chip, so it inherits the priority.
+// Before anything takes the lock: ahead of plugin.c's constructor.
+__attribute__((constructor(101))) static void mu_init(void) {
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    // Refused where the kernel has no such futex; the lock is then a plain one.
+    pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT);
+    pthread_mutex_init(&s_mu, &attr);
+    pthread_mutexattr_destroy(&attr);
+}
 static pthread_cond_t s_cv = PTHREAD_COND_INITIALIZER;
 static pthread_t s_thread;
 
