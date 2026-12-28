@@ -605,6 +605,7 @@ typedef struct Move {
     long long run_us[2];
     long long due_us;      // when the segment running should end
     long long start_ms, total_us;
+    long long since_ms;    // when the chip was last seen to end a segment, or given its first
     int counter;           // the chip's step counter before the first segment
     bool seen;             // seen running
 } Move;
@@ -649,7 +650,8 @@ static bool move_give(Move *m, Ms6Segment s) {
     }
     long long us = ms6_run_us(s.count, s.hz);
     if (m->held == 0) {
-        m->due_us = io->now_ms() * 1000 + us;
+        m->since_ms = io->now_ms();
+        m->due_us = m->since_ms * 1000 + us;
     }
     m->count[m->held] = s.count;
     m->run_us[m->held] = us;
@@ -701,12 +703,16 @@ static enum Ran move_poll(Move *m, NextSegment next, int tell, bool *ended, long
         // delays would add up to more than a segment.
         m->due_us = (now * 1000 < m->due_us ? now * 1000 : m->due_us) + m->run_us[0];
         m->held--;
+        m->since_ms = now;
     }
-    // Four times the length of what it was given and a second more, before
-    // the chip is called stuck. ms6_move_max_us() allows a calibration's moves
-    // all of this, so the core is never told a seek is over while it runs.
+    // Four times the length of what is on the chip and a second more, before it
+    // is called stuck. The same over the whole move bounds a chip that runs
+    // slow: ms6_move_max_us() allows a calibration's moves all of that, so the
+    // core is never told a seek is over while it runs.
+    long long on_chip_us = m->run_us[0] + (m->held > 1 ? m->run_us[1] : 0);
     if (m->held > 0 &&
-        now >= m->start_ms + MS6_STUCK_TIMES * m->total_us / 1000 + MS6_STUCK_MS) {
+        (now >= m->since_ms + MS6_STUCK_TIMES * on_chip_us / 1000 + MS6_STUCK_MS ||
+         now >= m->start_ms + MS6_STUCK_TIMES * m->total_us / 1000 + MS6_STUCK_MS)) {
         return RAN_STUCK;
     }
     *ended = false;

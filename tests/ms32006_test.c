@@ -1616,6 +1616,22 @@ TEST a_stuck_chip_is_left_alone(void) {
     PASS();
 }
 
+static void stick_pan(void) { fake_stick(MS6_PAN); }
+
+// However long the pan ran before, a chip that hangs is noticed within seconds.
+TEST a_chip_stuck_late_is_noticed_soon(void) {
+    setup("headPanTravel=7360\nheadTiltTravel=1240\n", "100 620\n");
+    fake_place(100, 620);
+    ASSERT(open_idle());
+    long long t0 = fake_now_ms();
+    fake_at_ms(t0 + 8000, stick_pan);
+    ASSERT(ACT.emit(PTZ_RIGHT, 0));
+    wait_idle();
+    ASSERT(logged("did not end a move"));
+    ASSERT(fake_now_ms() - t0 < 8000 + 4000);
+    PASS();
+}
+
 // The other motor is still switched off.
 TEST a_stuck_axis_leaves_the_other_switched_off(void) {
     setup(TRAVEL, "3680 620\n");
@@ -2296,6 +2312,7 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(close_switches_the_motors_off);
     RUN_TEST(a_move_that_did_not_run_switches_its_motor_off);
     RUN_TEST(a_stuck_chip_is_left_alone);
+    RUN_TEST(a_chip_stuck_late_is_noticed_soon);
     RUN_TEST(a_stuck_axis_leaves_the_other_switched_off);
     RUN_TEST(a_lost_switch_off_is_tried_again);
     RUN_TEST(a_read_lost_mid_count_waits_for_the_count_to_end);

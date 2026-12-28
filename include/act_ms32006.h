@@ -249,7 +249,8 @@ int ms6_seek_steps(const Ms6Config *c, int axis);
 #define MS6_REST_MS 300
 
 // How long a move may run before the chip is taken for stuck: this many times
-// the time its segments so far take, and MS6_STUCK_MS more. A move also waits
+// the time its segments so far take, and MS6_STUCK_MS more. The segments on the
+// chip are held to the same from the last one it ended. A move also waits
 // up to MS6_STUCK_MS for the indexer to read idle before it is started.
 #define MS6_STUCK_TIMES 4
 #define MS6_STUCK_MS 1000
