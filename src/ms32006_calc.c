@@ -24,7 +24,7 @@ void ms6_config_defaults(Ms6Config *c) {
     c->speed[MS6_TILT] = 600;
     c->start_speed[MS6_PAN] = 350;
     c->start_speed[MS6_TILT] = 350;
-    c->ramp_steps = 600;
+    c->ramp_steps = 60;
     c->calibrate_over = -1;
     c->calibrate = false;
     c->restore = true;

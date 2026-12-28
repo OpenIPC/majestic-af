@@ -392,7 +392,7 @@ const Setting SET_HEAD_TILT_START_SPEED = INT("headTiltStartSpeed", 0, 0, MS6_SP
     "steps/s", "Head tilt start speed", "ms32006 head: the tilt rate a move starts at. A tilt "
     "motor lifting the head stalls if started too fast. 0: 350.");
 
-const Setting SET_HEAD_RAMP_STEPS = INT("headRampSteps", 600, 0, MS6_RAMP_MAX, "steps",
+const Setting SET_HEAD_RAMP_STEPS = INT("headRampSteps", 60, 0, MS6_RAMP_MAX, "steps",
     "Head ramp", "ms32006 head: the steps over which a move goes from its start speed to its "
     "speed, and back before it ends. 0 runs every move at speed.");
 

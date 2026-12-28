@@ -253,7 +253,7 @@ TEST the_board_settings(void) {
     ASSERT_EQ(1, c.up_bit);
     ASSERT_EQ(600, c.speed[MS6_PAN]);
     ASSERT_EQ(350, c.start_speed[MS6_TILT]);
-    ASSERT_EQ(600, c.ramp_steps);
+    ASSERT_EQ(60, c.ramp_steps);
     ASSERT_EQ(0, c.calibrate_speed[MS6_PAN]);
     ASSERT_EQ(-1, c.calibrate_over);
     ASSERT_FALSE(c.calibrate);
@@ -747,6 +747,19 @@ static void ask_for_40(void) {
     ACT.position(&pos_at_ask, &t, &pk, &tk);
     asked_ms = fake_now_ms();
     ACT.move_steps(ask_verb, 40, ask_speed);
+}
+
+// With no rates set, a stop is over soon enough to aim by hand.
+TEST a_stop_is_short_by_default(void) {
+    setup("headPanTravel=7360\nheadTiltTravel=1240\n", "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    long long t0 = fake_now_ms();
+    fake_at_ms(t0 + 3000, do_stop);
+    ASSERT(ACT.emit(PTZ_RIGHT, 0));
+    wait_idle();
+    ASSERT(fake_run_at(fake_runs() - 1).end_us <= (t0 + 3000 + 250) * 1000);
+    PASS();
 }
 
 TEST a_count_while_turning_starts_from_the_position(void) {
@@ -2242,6 +2255,7 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(go_keeps_the_coil_bits);
     RUN_TEST(tilt_up_ramps_from_a_slow_start);
     RUN_TEST(a_stop_brakes);
+    RUN_TEST(a_stop_is_short_by_default);
     RUN_TEST(a_count_while_turning_starts_from_the_position);
     RUN_TEST(a_late_thread_restarts_from_the_ramp);
     RUN_TEST(too_hot_ends_the_move_and_the_position);

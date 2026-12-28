@@ -97,8 +97,8 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   starts slow and climbs, since a tilt motor lifting the head stalls when started at
   speed, and slows down the same way before it ends. It runs as counted segments of
   about 40 ms, each queued in the chip while the one before it runs, so the motor does
-  not pause between them. At 1600 steps/s with a ramp of 300 a stop takes up to
-  about 0.4 s, most of it braking.
+  not pause between them. A stop takes up to about 0.2 s with the default rates and
+  ramp, and up to about 0.4 s at 1600 steps/s with a ramp of 300, most of it braking.
   When a move ends, its motor is switched off, as the vendor firmware does, so a head
   at rest draws no current through its motors. A chip that gets too hot switches its
   outputs off by itself; the move ends there, the log says so, and the axis has to be
@@ -151,7 +151,7 @@ A rate of 0 is the head's own.
 | `headPanFrame`, `headTiltFrame` | 0 | gpiostep | steps that turn the picture by its whole width / height |
 | `headDevice`, `headAddress` | `/dev/i2c-2`, 0x10 | ms32006 | the chip's I2C bus and 7-bit address |
 | `headPanStartSpeed`, `headTiltStartSpeed` | 0 | ms32006 | the rate a move starts and ends at, steps/s (350) |
-| `headRampSteps` | 600 | ms32006 | steps from the start rate to the top rate, and back; 0 runs at speed throughout |
+| `headRampSteps` | 60 | ms32006 | steps from the start rate to the top rate, and back; 0 runs at speed throughout |
 | `headCalibrateOver` | -1 | ms32006 | steps the seek runs past the travel; -1: the head's own |
 | `headRestore` | true | ms32006 | take the position the last run saved |
 | `headRecalibrateSteps`, `headRecalibrateIdleMs` | 0, 30000 | ms32006 | calibrate an axis again after this many steps, once the head has stood still this long |
