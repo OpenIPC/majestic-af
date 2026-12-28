@@ -1115,8 +1115,8 @@ static void count_moved_locked(Move *m) {
         return;
     }
     // A count given while turning is braked past, or turned round for, and the
-    // steps that takes come on top of it. motion.c's deadline for the move does
-    // not know of them, so they are run at the top rate.
+    // steps that takes come on top of it. They are run at the top rate, which is
+    // what ms6_turn_ms() allows for them.
     if (s_dir[a] != m->dir) {
         s_left[a] += n;
         s_speed[a] = n > 0 ? 0 : s_speed[a];
@@ -1611,6 +1611,19 @@ static bool ms6_move_steps(enum PtzVerb v, int steps, int speed) {
     return ok;
 }
 
+// The longest over the verb's axes; an axis at rest needs none.
+static long ms6_turn_time(enum PtzVerb v) {
+    int dir[MS6_AXES];
+    long ms = 0;
+    pthread_mutex_lock(&s_mu);
+    for (int a = 0; a < MS6_AXES && s_in_move && ms6_verb_dirs(v, dir); a++) {
+        long t = dir[a] ? ms6_turn_ms(&s_cfg, a) : 0;
+        ms = t > ms ? t : ms;
+    }
+    pthread_mutex_unlock(&s_mu);
+    return ms;
+}
+
 static long ms6_step_time(enum PtzVerb v, int speed) {
     int dir[MS6_AXES];
     long ms = 0;
@@ -1824,6 +1837,7 @@ const Actuator act_ms32006 = {
     .move_steps = ms6_move_steps,
     .travel = ms6_travel,
     .step_ms = ms6_step_time,
+    .turn_ms = ms6_turn_time,
     // No frame_steps. The one measurement there is (steps to centre a point,
     // at the wide end of a zoom lens) is a cubic in the offset, about 10 %
     // off a straight line at the edge of the frame, and it holds at one

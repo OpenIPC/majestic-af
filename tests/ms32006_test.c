@@ -741,11 +741,13 @@ static double pos_at_ask;
 static long long asked_ms;
 static enum PtzVerb ask_verb;
 static int ask_speed;
+static long turn_at_ask;
 static void ask_for_40(void) {
     double t;
     bool pk, tk;
     ACT.position(&pos_at_ask, &t, &pk, &tk);
     asked_ms = fake_now_ms();
+    turn_at_ask = ACT.turn_ms(ask_verb);
     ACT.move_steps(ask_verb, 40, ask_speed);
 }
 
@@ -763,19 +765,21 @@ TEST a_stop_is_short_by_default(void) {
 }
 
 TEST a_count_while_turning_starts_from_the_position(void) {
-    for (int i = 0; i < 4; i++) {
-        setup(TRAVEL, "3680 620\n");
+    // The last two brake for longer than the 40 steps take.
+    for (int i = 0; i < 6; i++) {
+        setup(i < 4 ? TRAVEL : "headPanTravel=7360\nheadTiltTravel=1240\n" "headRampSteps=600\n", "3680 620\n");
         fake_place(3680, 620);
         ASSERT(open_idle());
-        ask_speed = i < 2 ? 0 : 6;
+        ASSERT_EQ(0, ACT.turn_ms(PTZ_RIGHT));
+        ask_speed = i < 2 || i > 3 ? 0 : 6;
         ask_verb = i % 2 ? PTZ_LEFT : PTZ_RIGHT;
         fake_at_ms(fake_now_ms() + 1000, ask_for_40);
         ASSERT(ACT.emit(PTZ_RIGHT, 0));
         wait_idle();
         int from = (int)((pos_at_ask + 1.0) * 7360 / 2 + 0.5);
-        ASSERT(from > 4680);
+        ASSERT(from > (i < 4 ? 4680 : 4000));
         // Inside motion.c's deadline for 40 steps, at the slowest rate as well.
-        long due = 40 * ACT.step_ms(ask_verb, ask_speed) * 3 / 2 + 1000;
+        long due = 40 * ACT.step_ms(ask_verb, ask_speed) * 3 / 2 + 1000 + turn_at_ask;
         ASSERT(fake_run_at(fake_runs() - 1).end_us / 1000 - asked_ms < due);
         ASSERT_EQ(from + (i % 2 ? -40 : 40), fake_head(MS6_PAN));
         ASSERT(wait_pos(fake_head(MS6_PAN), 620));

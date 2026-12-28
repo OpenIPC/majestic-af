@@ -64,6 +64,10 @@ typedef struct Actuator {
     // ms, from the backend's own timing, for the counted move's safety
     // deadline. NON-BLOCKING. NULL: the motion layer assumes its own bound.
     long (*step_ms)(enum PtzVerb v, int speed);
+    // Optional, with step_ms: how much longer than its steps a counted move of
+    // `v` can take when asked for now, in ms, because the head has to brake and
+    // turn back first. Added to the deadline. NON-BLOCKING. NULL: no longer.
+    long (*turn_ms)(enum PtzVerb v);
     // Optional, with move_steps: the steps that turn the head by one whole
     // frame of the picture, across and down, from the board's own
     // measurement. False (or NULL) where that is not known; only where it is

@@ -228,6 +228,11 @@ int ms6_brake_steps(const Ms6Config *c, int axis, int hz);
 // deadline with.
 long ms6_step_ms(const Ms6Config *c, int axis, int speed);
 
+// How long `axis`, turning at up to its top rate, can take to brake and to
+// return over the steps that took, in ms: the segments already on the chip and
+// the ramp, there and back.
+long ms6_turn_ms(const Ms6Config *c, int axis);
+
 // Clamp a move of `want` (>= 0) steps in direction `dir` from `pos` to
 // [0, travel]. Returns the allowed magnitude: 0 at the stop in that direction.
 // A travel of 0 (unknown) allows the whole move.

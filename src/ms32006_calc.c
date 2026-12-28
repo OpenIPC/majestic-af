@@ -299,7 +299,14 @@ static long long counted_us(const Ms6Config *c, int axis, int top_hz, int steps)
         done += s.count;
         hz = s.end_hz;
     }
-    return ms6_move_max_us(us);
+    return us;
+}
+
+long ms6_turn_ms(const Ms6Config *c, int axis) {
+    int top = c->speed[axis];
+    int past = 2 * top * MS6_SEGMENT_MS / 1000 + ms6_brake_steps(c, axis, top);
+    // Braking over them takes no longer than running them from rest to rest.
+    return (long)((2 * counted_us(c, axis, top, past) + 999) / 1000);
 }
 
 long ms6_calibrate_ms(const Ms6Config *c, int axis) {
@@ -307,8 +314,9 @@ long ms6_calibrate_ms(const Ms6Config *c, int axis) {
     if (travel <= 0) {
         return 0;
     }
-    long long us = counted_us(c, axis, ms6_calibrate_hz(c, axis), ms6_seek_steps(c, axis)) +
-                   counted_us(c, axis, c->speed[axis], travel);
+    long long us = ms6_move_max_us(counted_us(c, axis, ms6_calibrate_hz(c, axis),
+                                              ms6_seek_steps(c, axis))) +
+                   ms6_move_max_us(counted_us(c, axis, c->speed[axis], travel));
     return (long)((us + 999) / 1000);
 }
 

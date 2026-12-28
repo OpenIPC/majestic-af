@@ -825,7 +825,8 @@ static int speed_units(int pct) {
 
 // A step move ends by itself; its deadline is only the watchdog's safety net.
 // It allows half as long again as the actuator says the steps take (step_ms),
-// or 100 ms a step where it does not say, and a second more. A move cut short
+// or 100 ms a step where it does not say, a second more, and what the actuator
+// says a head that is turning needs to brake and come back (turn_ms). A move cut short
 // here would leave the head off its target.
 #define MOTION_STEP_MS_PER_STEP 100
 #define MOTION_STEP_SLACK_MS 1000
@@ -959,6 +960,7 @@ static bool move(enum PtzVerb v, int ms, int pct, int steps) {
         long per = a->step_ms(v, speed);
         if (per > 0) {
             ms = (int)(steps * per * 3 / 2 + MOTION_STEP_SLACK_MS);
+            ms += a->turn_ms ? (int)a->turn_ms(v) : 0;
         }
     }
     bool sent = steps > 0 ? a->move_steps && a->move_steps(v, steps, speed)
