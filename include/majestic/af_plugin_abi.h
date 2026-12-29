@@ -110,7 +110,8 @@ extern "C" {
 //       no count limit applies; the head stops at its own limits. The
 //       directions are the verbs': the core undoes a mirrored, flipped or
 //       turned picture first. Both axes go in one command and move together,
-//       or neither does.
+//       or neither does. An axis whose position is not known (see "ptzpos")
+//       has no limit to stop at, so more than one frame on it is refused.
 //       Send it only to a plugin whose capability line carries " turn=1",
 //       which comes with " frame=WxH".
 //       -> "moving" | "there" (less than a step on both axes, nothing sent)

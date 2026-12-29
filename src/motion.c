@@ -892,6 +892,13 @@ bool motion_position(double *pan, double *tilt, bool *pan_known, bool *tilt_know
     return *pan_known || *tilt_known;
 }
 
+// Whether the motor that owns `v` (as mirrored for the head) takes it right now,
+// counted if `steps` > 0. Under mo_mu.
+static bool takes_locked(enum PtzVerb v, int steps) {
+    const Actuator *a = mo_open ? owner(v) : NULL;
+    return a && a->has(v) && (steps == 0 || a->move_steps) && (!a->admits || a->admits(v));
+}
+
 bool motion_step(enum PtzVerb v, int steps, int pct) {
     if (steps <= 0 || !ptz_verb_is_pantilt(v)) {
         return false;
@@ -923,8 +930,7 @@ static bool move(enum PtzVerb v, int ms, int pct, int steps) {
     // running autofocus pass and clear the focus bookkeeping on its way to being
     // refused, which is a rejected request with side effects.
     pthread_mutex_lock(&mo_mu);
-    const Actuator *a = mo_open ? owner(v) : NULL;
-    bool can = a && a->has(v) && (steps == 0 || a->move_steps) && (!a->admits || a->admits(v));
+    bool can = takes_locked(v, steps);
     pthread_mutex_unlock(&mo_mu);
     if (!can) {
         return false;
@@ -939,7 +945,7 @@ static bool move(enum PtzVerb v, int ms, int pct, int steps) {
     }
 
     pthread_mutex_lock(&mo_mu);
-    a = mo_open ? owner(v) : NULL;
+    const Actuator *a = mo_open ? owner(v) : NULL;
     if (!a) {
         pthread_mutex_unlock(&mo_mu);   // closed under us between the two locks
         return false;
@@ -1395,12 +1401,11 @@ static bool motion_frame_from_fov(const Actuator *pt, bool zooms, int *w, int *h
 
 // The frame this head turns by, for the capability line and for motion_turn():
 // what the board measured, else what its settings work out to. One wider than
-// MOTION_FRAME_MAX is a wrong setting, and would overflow a turn's deadline.
-#define MOTION_FRAME_MAX 100000
+// PTZ_PICTURE_STEPS_MAX is a wrong setting, and would overflow a turn's deadline.
 static bool motion_frame(const Actuator *pt, bool zooms, int *w, int *h) {
     return pt && pt->move_steps &&
            (motion_frame_measured(pt, w, h) || motion_frame_from_fov(pt, zooms, w, h)) &&
-           *w <= MOTION_FRAME_MAX && *h <= MOTION_FRAME_MAX;
+           *w <= PTZ_PICTURE_STEPS_MAX && *h <= PTZ_PICTURE_STEPS_MAX;
 }
 
 enum MotionTurn motion_turn(double right, double up, int pct) {
@@ -1422,13 +1427,30 @@ enum MotionTurn motion_turn(double right, double up, int pct) {
     if (!pan && !tilt) {
         return MOTION_TURN_THERE;
     }
-    if (pan && !motion_step(right > 0 ? PTZ_RIGHT : PTZ_LEFT, pan, pct)) {
+    enum PtzVerb across = right > 0 ? PTZ_RIGHT : PTZ_LEFT;
+    enum PtzVerb along = up > 0 ? PTZ_UP : PTZ_DOWN;
+    // Both axes are asked before either moves: a refused turn does nothing. An
+    // axis that does not know where it is has no limit to stop at, so it turns
+    // by one frame at the most.
+    double at_pan = 0, at_tilt = 0;
+    bool pan_known = false, tilt_known = false;
+    pthread_mutex_lock(&mo_mu);
+    bool can = (!pan || takes_locked(ptz_verb_mirror(across, mo_pan_invert, mo_tilt_invert), pan)) &&
+               (!tilt || takes_locked(ptz_verb_mirror(along, mo_pan_invert, mo_tilt_invert), tilt));
+    if (can && pt->position && !pt->position(&at_pan, &at_tilt, &pan_known, &tilt_known)) {
+        pan_known = tilt_known = false;
+    }
+    pthread_mutex_unlock(&mo_mu);
+    if (!can || (fabs(right) > 1 && !pan_known) || (fabs(up) > 1 && !tilt_known)) {
+        return MOTION_TURN_REFUSED;
+    }
+    if (pan && !motion_step(across, pan, pct)) {
         return MOTION_TURN_REFUSED;
     }
     // The second count joins the first, so the two turn together.
-    if (tilt && !motion_step(up > 0 ? PTZ_UP : PTZ_DOWN, tilt, pct)) {
+    if (tilt && !motion_step(along, tilt, pct)) {
         if (pan) {
-            motion_halt();   // a turn reported as not made is not left half made
+            motion_halt();   // it did not reach the motor: not left half made
         }
         return MOTION_TURN_REFUSED;
     }

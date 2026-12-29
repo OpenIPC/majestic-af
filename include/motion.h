@@ -139,8 +139,9 @@ bool motion_move_at(enum PtzVerb v, int ms, int pct);
 bool motion_step(enum PtzVerb v, int steps, int pct);
 // Turn the view by `right` and `up` whole frames of the picture (negative:
 // left, down) at the zoom the lens is at now: a counted move per axis, both
-// together, as long as the turn is. Refused where the frame is not known, and
-// where one axis refuses, the other is stopped.
+// together, as long as the turn is. Refused, with nothing moved, where the frame
+// is not known, where either axis takes no move now, and for more than one frame
+// on an axis whose position is not known: that one has no limit to stop at.
 enum MotionTurn { MOTION_TURN_REFUSED = 0, MOTION_TURN_MOVING, MOTION_TURN_THERE };
 enum MotionTurn motion_turn(double right, double up, int pct);
 // Where the pan/tilt motor says it is (Actuator.position), in the directions

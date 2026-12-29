@@ -172,6 +172,8 @@ bool ptz_step_command_parse(const char *s, PtzStepCommand *out);
 // (negative: left, down), and an optional speed as for `ptz`. False for
 // anything else.
 #define PTZ_TURN_MAX 10
+// The most steps one frame of the picture may take, measured or worked out.
+#define PTZ_PICTURE_STEPS_MAX 100000
 typedef struct PtzTurnCommand {
     double right, up;
     int speed;

@@ -706,11 +706,20 @@ static bool turn_move_steps(enum PtzVerb v, int steps, int speed) {
     turn_steps[pan ? 0 : 1] = steps * (pan ? pan : tilt);
     return true;
 }
+static enum PtzVerb turn_not_now = PTZ_STOP;   /* the verb admits refuses */
+static bool turn_admits(enum PtzVerb v) { return v == PTZ_STOP || v != turn_not_now; }
+static bool turn_pan_known, turn_tilt_known;
+static bool turn_position(double *pan, double *tilt, bool *pan_known, bool *tilt_known) {
+    *pan = *tilt = 0;
+    *pan_known = turn_pan_known;
+    *tilt_known = turn_tilt_known;
+    return turn_pan_known || turn_tilt_known;
+}
 static bool wide_frame(int *w, int *h) { *w = 2014; *h = 1460; return true; }
 
 // A turn is worked out here, so one longer than a ptzstep count goes whole. An
-// axis with less than a step to go is not sent, and a turn half refused is
-// stopped.
+// axis with less than a step to go is not sent, and a pan whose tilt did not
+// reach the motor is stopped.
 TEST a_turn_goes_by_its_share_of_the_frame(void) {
     char caps[PTZ_CAPS_MAX];
     start(false);
@@ -725,8 +734,8 @@ TEST a_turn_goes_by_its_share_of_the_frame(void) {
     ASSERT_EQ(1007, turn_steps[0]);
     ASSERT_EQ(-365, turn_steps[1]);
     ASSERT_EQ(32, last_speed);
-    ASSERT_EQ(MOTION_TURN_MOVING, motion_turn(-2, 0.0001, 0));
-    ASSERT_EQ(-4028, turn_steps[0]);
+    ASSERT_EQ(MOTION_TURN_MOVING, motion_turn(-1, 0.0001, 0));
+    ASSERT_EQ(-2014, turn_steps[0]);
     ASSERT_EQ(-365, turn_steps[1]);   // not asked again
     ASSERT_EQ(MOTION_TURN_THERE, motion_turn(0.0001, -0.0001, 0));
     ASSERT_EQ(MOTION_TURN_REFUSED, motion_turn(11, 0, 0));
@@ -740,6 +749,79 @@ TEST a_turn_goes_by_its_share_of_the_frame(void) {
     fake.frame_steps = NULL;
     fake.move_steps = NULL;
     stop();
+    PASS();
+}
+
+// A turn one axis cannot make now is refused before anything moves: the zoom
+// under way goes on, and no focus pass is cancelled. On an inverted axis it is
+// the head's own direction that is asked.
+TEST a_refused_turn_does_nothing(void) {
+    start(false);
+    fake.move_steps = turn_move_steps;
+    fake.frame_steps = wide_frame;
+    fake.admits = turn_admits;
+    bool zooming = motion_move(PTZ_TELE, 1000);
+    turn_steps[0] = turn_steps[1] = 0;
+    int before = reports(), sent = ev_n, passes = preempts;
+    turn_not_now = PTZ_UP;
+    enum MotionTurn up = motion_turn(0.5, 0.5, 0);
+    turn_not_now = PTZ_RIGHT;
+    enum MotionTurn right = motion_turn(0.5, 0.5, 0);
+    bool still = reports() == before && ev_n == sent && preempts == passes &&
+                 !turn_steps[0] && !turn_steps[1] && motion_manual_active();
+    motion_halt();
+    stop();
+    cfg_tilt_invert = true;
+    start(false);
+    turn_not_now = PTZ_UP;
+    enum MotionTurn inverted_up = motion_turn(0, 0.5, 0);
+    turn_not_now = PTZ_DOWN;
+    enum MotionTurn inverted_down = motion_turn(0, 0.5, 0);
+    motion_halt();
+    stop();
+    cfg_tilt_invert = false;
+    turn_not_now = PTZ_STOP;
+    fake.admits = NULL;
+    fake.frame_steps = NULL;
+    fake.move_steps = NULL;
+    ASSERT(zooming);
+    ASSERT_EQ(MOTION_TURN_REFUSED, up);
+    ASSERT_EQ(MOTION_TURN_REFUSED, right);
+    ASSERT(still);
+    ASSERT_EQ(MOTION_TURN_MOVING, inverted_up);
+    ASSERT_EQ(MOTION_TURN_REFUSED, inverted_down);
+    PASS();
+}
+
+// An axis that does not know where it is has no limit to stop at, so it turns
+// by one frame at the most. The other axis is not held to that.
+TEST a_long_turn_needs_a_known_position(void) {
+    start(false);
+    fake.move_steps = turn_move_steps;
+    fake.frame_steps = wide_frame;
+    fake.position = turn_position;
+    turn_pan_known = turn_tilt_known = false;
+    enum MotionTurn one = motion_turn(1, -1, 0);
+    motion_halt();
+    turn_steps[0] = turn_steps[1] = 0;
+    enum MotionTurn two = motion_turn(2, 0, 0);
+    turn_pan_known = true;
+    enum MotionTurn tilt_two = motion_turn(2, 2, 0);
+    int none = turn_steps[0] | turn_steps[1];
+    enum MotionTurn pan_two = motion_turn(-2, 0.5, 0);
+    int far = turn_steps[0];
+    motion_halt();
+    stop();
+    turn_pan_known = false;
+    fake.position = NULL;
+    fake.frame_steps = NULL;
+    fake.move_steps = NULL;
+    ASSERT_EQ(MOTION_TURN_MOVING, one);
+    ASSERT_EQ(MOTION_TURN_REFUSED, two);
+    ASSERT_EQ(MOTION_TURN_REFUSED, tilt_two);
+    ASSERT_EQ(0, none);
+    ASSERT_EQ(MOTION_TURN_MOVING, pan_two);
+    ASSERT_EQ(-4028, far);
     PASS();
 }
 
@@ -1524,6 +1606,8 @@ SUITE(motion_report_suite) {
     RUN_TEST(a_count_replacing_one_on_its_axis_has_its_own_deadline);
     RUN_TEST(the_frame_is_offered_only_where_it_is_known);
     RUN_TEST(a_turn_goes_by_its_share_of_the_frame);
+    RUN_TEST(a_refused_turn_does_nothing);
+    RUN_TEST(a_long_turn_needs_a_known_position);
     RUN_TEST(the_frame_follows_the_zoom);
     RUN_TEST(the_position_is_offered_where_the_motor_can_say);
     RUN_TEST(a_step_deadline_follows_the_actuators_step_time);
