@@ -4,12 +4,15 @@
 
 #include <math.h>
 
-double fov_at(double fov_wide, double mag) {
+double fov_at(double fov_wide, double mag, FovProjection projection) {
     if (!(fov_wide > 0.0)) {
         return 0.0;
     }
     if (!(mag > 1.0)) {
         return fov_wide;
+    }
+    if (projection == FOV_EQUIDISTANT) {
+        return fov_wide / mag;
     }
     double half = fov_wide * M_PI / 360.0;
     return atan(tan(half) / mag) * 360.0 / M_PI;

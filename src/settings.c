@@ -378,6 +378,20 @@ const Setting SET_LENS_FOV_H = NUMBER("lensFovH", 0, 0, 180, "deg", "Field of vi
 const Setting SET_LENS_FOV_V = NUMBER("lensFovV", 0, 0, 180, "deg", "Field of view down",
     "The picture's vertical field of view at the widest zoom. 0: not known.");
 
+static const ActuatorChoice lens_projections[] = {
+    {"rectilinear", "Rectilinear"},
+    {"equidistant", "Equidistant (strong barrel distortion)"},
+};
+static const ActuatorChoice *lens_projection_at(unsigned i) {
+    return i < sizeof lens_projections / sizeof *lens_projections ? &lens_projections[i] : NULL;
+}
+
+const Setting SET_LENS_PROJECTION = STRING("lensProjection", "rectilinear", lens_projection_at,
+    "Lens projection", "How the field of view narrows as the lens zooms in. Rectilinear: "
+    "straight lines stay straight, and the tangent of the half-angle shrinks with the "
+    "magnification. Equidistant: the angle itself shrinks with it. Wide lenses whose "
+    "straight lines bow outwards near the edges usually fit equidistant.");
+
 const Setting SET_HEAD_DEVICE = STRING("headDevice", "/dev/i2c-2", NULL, "Head I2C bus",
     "ms32006 head: the I2C character device the chip is on.");
 
@@ -476,6 +490,7 @@ const Setting *const settings_all[] = {
     &SET_HEAD_TILT_DEGREES,
     &SET_LENS_FOV_H,
     &SET_LENS_FOV_V,
+    &SET_LENS_PROJECTION,
     &SET_HEAD_DEVICE,
     &SET_HEAD_ADDRESS,
     &SET_HEAD_PAN_START_SPEED,

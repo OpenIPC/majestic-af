@@ -6,10 +6,16 @@
 #ifndef MAJESTIC_AF_FOV_H
 #define MAJESTIC_AF_FOV_H
 
+// How the field of view narrows as the lens zooms in. A rectilinear lens keeps
+// straight lines straight, and the tangent of its half-angle shrinks with the
+// magnification. A wide lens with strong barrel distortion maps the angle from
+// the centre about linearly onto the picture, so its whole angle shrinks with
+// the magnification.
+typedef enum { FOV_RECTILINEAR, FOV_EQUIDISTANT } FovProjection;
+
 // The field of view, in degrees, of a lens whose widest is `fov_wide` at
-// magnification `mag` (below 1 is taken as 1): the picture's half-width shrinks
-// by the magnification, the angle by its arctangent.
-double fov_at(double fov_wide, double mag);
+// magnification `mag` (below 1 is taken as 1).
+double fov_at(double fov_wide, double mag, FovProjection projection);
 
 // The steps that turn the head by `fov` degrees, on an axis that turns
 // `travel_deg` degrees in `travel_steps` steps; 0 where any of them is unknown
