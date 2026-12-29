@@ -695,6 +695,54 @@ TEST the_frame_is_offered_only_where_it_is_known(void) {
     PASS();
 }
 
+static int turn_steps[2];   // what each axis was asked for, right and up positive
+static enum PtzVerb turn_refuse = PTZ_STOP;
+static bool turn_move_steps(enum PtzVerb v, int steps, int speed) {
+    int pan, tilt;
+    last_speed = speed;
+    if (v == turn_refuse || !ptz_verb_dirs(v, &pan, &tilt)) {
+        return false;
+    }
+    turn_steps[pan ? 0 : 1] = steps * (pan ? pan : tilt);
+    return true;
+}
+static bool wide_frame(int *w, int *h) { *w = 2014; *h = 1460; return true; }
+
+// A turn is worked out here, so one longer than a ptzstep count goes whole. An
+// axis with less than a step to go is not sent, and a turn half refused is
+// stopped.
+TEST a_turn_goes_by_its_share_of_the_frame(void) {
+    char caps[PTZ_CAPS_MAX];
+    start(false);
+    fake.honours_speed = true;
+    fake.move_steps = turn_move_steps;
+    fake.frame_steps = no_frame;
+    ASSERT_EQ(MOTION_TURN_REFUSED, motion_turn(0.5, 0, 0));   // no frame known
+    ASSERT_EQ(NULL, strstr(motion_describe(caps, sizeof caps), " turn="));
+    fake.frame_steps = wide_frame;
+    ASSERT(strstr(motion_describe(caps, sizeof caps), " frame=2014x1460 turn=1"));
+    ASSERT_EQ(MOTION_TURN_MOVING, motion_turn(0.5, -0.25, 50));
+    ASSERT_EQ(1007, turn_steps[0]);
+    ASSERT_EQ(-365, turn_steps[1]);
+    ASSERT_EQ(32, last_speed);
+    ASSERT_EQ(MOTION_TURN_MOVING, motion_turn(-2, 0.0001, 0));
+    ASSERT_EQ(-4028, turn_steps[0]);
+    ASSERT_EQ(-365, turn_steps[1]);   // not asked again
+    ASSERT_EQ(MOTION_TURN_THERE, motion_turn(0.0001, -0.0001, 0));
+    ASSERT_EQ(MOTION_TURN_REFUSED, motion_turn(11, 0, 0));
+    ASSERT(motion_halt());
+    int before = reports();
+    turn_refuse = PTZ_UP;
+    ASSERT_EQ(MOTION_TURN_REFUSED, motion_turn(0.5, 0.5, 0));
+    ASSERT_EQ(before + 2, reports());   // the pan began, and was stopped
+    ASSERT_EQ(0, rep[before + 1].moving);
+    turn_refuse = PTZ_STOP;
+    fake.frame_steps = NULL;
+    fake.move_steps = NULL;
+    stop();
+    PASS();
+}
+
 static void fake_travel(int *pan, int *tilt) {
     *pan = 7200;
     *tilt = 1240;
@@ -702,8 +750,7 @@ static void fake_travel(int *pan, int *tilt) {
 
 // Where the board measured no frame, it is worked out from the head's travel in
 // steps and degrees and the lens's field of view at the zoom it is at now, so it
-// narrows as the lens zooms in. Both axes or none, and a frame whose half does
-// not fit one counted move is none.
+// narrows as the lens zooms in. Both axes or none.
 TEST the_frame_follows_the_zoom(void) {
     char caps[PTZ_CAPS_MAX], want[48];
     start(true);
@@ -730,8 +777,8 @@ TEST the_frame_follows_the_zoom(void) {
     ASSERT(strstr(motion_describe(caps, sizeof caps), " frame=2000x827"));
     fake_zooms = true;
     t_mag = 1.0f;
-    cfg_fov_h = "110";   // 2200 steps: half of it is more than one count
-    ASSERT_EQ(NULL, strstr(motion_describe(caps, sizeof caps), " frame="));
+    cfg_fov_h = "110";   // 2200 steps: half of it is more than one ptzstep, and still a frame
+    ASSERT(strstr(motion_describe(caps, sizeof caps), " frame=2200x827 turn=1"));
     fake.frame_steps = fake_frame;   // what the board measured comes first
     ASSERT(strstr(motion_describe(caps, sizeof caps), " frame=134x62"));
     fake.frame_steps = NULL;
@@ -1476,6 +1523,7 @@ SUITE(motion_report_suite) {
     RUN_TEST(two_counts_together_get_the_time_of_both);
     RUN_TEST(a_count_replacing_one_on_its_axis_has_its_own_deadline);
     RUN_TEST(the_frame_is_offered_only_where_it_is_known);
+    RUN_TEST(a_turn_goes_by_its_share_of_the_frame);
     RUN_TEST(the_frame_follows_the_zoom);
     RUN_TEST(the_position_is_offered_where_the_motor_can_say);
     RUN_TEST(a_step_deadline_follows_the_actuators_step_time);

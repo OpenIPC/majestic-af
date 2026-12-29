@@ -167,6 +167,17 @@ typedef struct PtzStepCommand {
 } PtzStepCommand;
 bool ptz_step_command_parse(const char *s, PtzStepCommand *out);
 
+// The core's `ptzturn` command, "<right>:<up>[:<speed>]": the turn in whole
+// frames of the picture, plain decimals within -PTZ_TURN_MAX..PTZ_TURN_MAX
+// (negative: left, down), and an optional speed as for `ptz`. False for
+// anything else.
+#define PTZ_TURN_MAX 10
+typedef struct PtzTurnCommand {
+    double right, up;
+    int speed;
+} PtzTurnCommand;
+bool ptz_turn_command_parse(const char *s, PtzTurnCommand *out);
+
 // Classifiers the motion layer reasons with: a focus move invalidates the
 // engine's dead reckoning and cancels a booked pass, a zoom move books one.
 bool ptz_verb_is_focus(enum PtzVerb v);

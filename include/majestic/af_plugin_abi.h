@@ -102,6 +102,19 @@ extern "C" {
 //       Send it only to a plugin whose capability line carries " steps=";
 //       " frame=WxH" there says how many steps turn the head one frame.
 //       -> "moving <verb>" | "unavailable"; NULL when malformed.
+//   cmd = "ptzturn", val = "<right>:<up>" | "<right>:<up>:<speed>"
+//       Turn the view by a share of the picture: <right> and <up> are plain
+//       decimals ("0.25", "-1"), in whole frames at the zoom the lens is at
+//       now, -10..10 each; negative is left and down. 0.5 brings a point at
+//       the picture's edge to its middle. The plugin works out the steps, so
+//       no count limit applies; the head stops at its own limits. The
+//       directions are the verbs': the core undoes a mirrored, flipped or
+//       turned picture first. Both axes go in one command and move together,
+//       or neither does.
+//       Send it only to a plugin whose capability line carries " turn=1",
+//       which comes with " frame=WxH".
+//       -> "moving" | "there" (less than a step on both axes, nothing sent)
+//          | "unavailable"; NULL when malformed.
 //   cmd = "ptzpreset", val = "set:<n>" | "go:<n>" | "clear:<n>"
 //       The pan/tilt head's own stored positions (Pelco-D presets): store the
 //       position it is at as <n>, forget <n>, or drive to <n>. Send it only to

@@ -1836,6 +1836,13 @@ bool af_ptz_step(enum PtzVerb v, int steps, int pct) {
     return motion_step(v, steps, pct);
 }
 
+enum MotionTurn af_ptz_turn(double right, double up, int pct) {
+    if (!af_available() || af_shutdown) {
+        return MOTION_TURN_REFUSED;
+    }
+    return motion_turn(right, up, pct);
+}
+
 bool af_ptz_position(double *pan, double *tilt, bool *pan_known, bool *tilt_known) {
     if (!af_available() || af_shutdown) {
         *pan_known = *tilt_known = false;

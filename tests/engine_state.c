@@ -139,6 +139,9 @@ bool motion_manual_active(void) { return false; }
 bool motion_move(enum PtzVerb v, int ms) { (void)v; (void)ms; return g_port_open != 0; }
 bool motion_move_at(enum PtzVerb v, int ms, int pct) { (void)pct; return motion_move(v, ms); }
 bool motion_step(enum PtzVerb v, int steps, int pct) { (void)steps; (void)pct; return motion_move(v, 0); }
+enum MotionTurn motion_turn(double r, double u, int pct) {
+    (void)r; (void)u; (void)pct; return MOTION_TURN_REFUSED;
+}
 bool motion_position(double *pan, double *tilt, bool *pk, bool *tk) {
     (void)pan; (void)tilt; *pk = *tk = false; return false;
 }

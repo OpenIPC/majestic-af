@@ -1,5 +1,6 @@
 #include "motion.h"
 
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -1364,8 +1365,7 @@ static bool motion_frame_measured(const Actuator *pt, int *w, int *h) {
 // The same, worked out where the board measured none: the head's travel in steps
 // and in degrees, and the lens's field of view at the zoom it is at now, so the
 // line says the frame at the zoom the lens is at when it is asked for.
-// Both axes or neither: a frame of one is no frame. And only one whose half fits
-// a counted move, since a point at the picture's edge is half a frame away.
+// Both axes or neither: a frame of one is no frame.
 // A lens that zooms and has not said its magnification yet may be at any zoom,
 // so it has no frame until it does; a lens that does not zoom is at its widest.
 static bool motion_frame_from_fov(const Actuator *pt, bool zooms, int *w, int *h) {
@@ -1385,12 +1385,54 @@ static bool motion_frame_from_fov(const Actuator *pt, bool zooms, int *w, int *h
                        fov_at(setting_number(&SET_LENS_FOV_H), mag));
     int fh = fov_steps(tilt, setting_number(&SET_HEAD_TILT_DEGREES),
                        fov_at(setting_number(&SET_LENS_FOV_V), mag));
-    if (fw <= 0 || fh <= 0 || fw > 2 * PTZ_STEPS_MAX || fh > 2 * PTZ_STEPS_MAX) {
+    if (fw <= 0 || fh <= 0) {
         return false;
     }
     *w = fw;
     *h = fh;
     return true;
+}
+
+// The frame this head turns by, for the capability line and for motion_turn():
+// what the board measured, else what its settings work out to. One wider than
+// MOTION_FRAME_MAX is a wrong setting, and would overflow a turn's deadline.
+#define MOTION_FRAME_MAX 100000
+static bool motion_frame(const Actuator *pt, bool zooms, int *w, int *h) {
+    return pt && pt->move_steps &&
+           (motion_frame_measured(pt, w, h) || motion_frame_from_fov(pt, zooms, w, h)) &&
+           *w <= MOTION_FRAME_MAX && *h <= MOTION_FRAME_MAX;
+}
+
+enum MotionTurn motion_turn(double right, double up, int pct) {
+    if (!(fabs(right) <= PTZ_TURN_MAX) || !(fabs(up) <= PTZ_TURN_MAX)) {
+        return MOTION_TURN_REFUSED;
+    }
+    motion_ready();
+    pthread_mutex_lock(&mo_mu);
+    const Actuator *pt = mo_open ? (mo_head ? mo_head : mo_act) : NULL;
+    const Actuator *lens = mo_open ? owner(PTZ_TELE) : NULL;
+    bool zooms = lens && lens->has(PTZ_TELE);
+    pthread_mutex_unlock(&mo_mu);
+    int fw = 0, fh = 0;
+    if (!motion_frame(pt, zooms, &fw, &fh)) {
+        return MOTION_TURN_REFUSED;
+    }
+    int pan = (int)lround(fabs(right) * fw);
+    int tilt = (int)lround(fabs(up) * fh);
+    if (!pan && !tilt) {
+        return MOTION_TURN_THERE;
+    }
+    if (pan && !motion_step(right > 0 ? PTZ_RIGHT : PTZ_LEFT, pan, pct)) {
+        return MOTION_TURN_REFUSED;
+    }
+    // The second count joins the first, so the two turn together.
+    if (tilt && !motion_step(up > 0 ? PTZ_UP : PTZ_DOWN, tilt, pct)) {
+        if (pan) {
+            motion_halt();   // a turn reported as not made is not left half made
+        }
+        return MOTION_TURN_REFUSED;
+    }
+    return MOTION_TURN_MOVING;
 }
 
 // The Pelco family is the serial one by name (it reports its line once open);
@@ -1482,10 +1524,9 @@ const char *motion_describe(char *buf, size_t n) {
                  pt && pt->move_steps ? " steps=1" : "");
     }
     int fw = 0, fh = 0;
-    if (pt && pt->move_steps && (motion_frame_measured(pt, &fw, &fh) ||
-                                 motion_frame_from_fov(pt, has[PTZ_TELE], &fw, &fh))) {
+    if (motion_frame(pt, has[PTZ_TELE], &fw, &fh)) {
         size_t used_ = strlen(buf);
-        snprintf(buf + used_, n > used_ ? n - used_ : 0, " frame=%dx%d", fw, fh);
+        snprintf(buf + used_, n > used_ ? n - used_ : 0, " frame=%dx%d turn=1", fw, fh);
     }
     // Where the head is, where it can say (motion_position): a core asks
     // `ptzpos` only on this word. Whether it knows right now -- homed or not
