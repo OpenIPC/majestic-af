@@ -650,6 +650,23 @@ TEST two_counts_together_get_the_time_of_both(void) {
     PASS();
 }
 
+// Axes that turn at the same time need only the longer one's.
+TEST counts_that_run_together_get_the_longer_deadline(void) {
+    start(false);
+    fake.move_steps = fake_move_steps;
+    fake.axes_together = true;
+    ASSERT(motion_step(PTZ_UP, 15, 0));      // 15 x 100 + 1000 ms
+    ASSERT(motion_step(PTZ_RIGHT, 10, 0));   // 10 x 100 + 1000 ms
+    sleep_ms(2250);
+    ASSERT_EQ(1, reports());                 // still moving
+    sleep_ms(750);
+    ASSERT_EQ(2, reports());
+    fake.axes_together = false;
+    fake.move_steps = NULL;
+    stop();
+    PASS();
+}
+
 // A count on the same axis replaces the one there: its deadline is its own,
 // not the longer one it replaced.
 TEST a_count_replacing_one_on_its_axis_has_its_own_deadline(void) {
@@ -1474,6 +1491,7 @@ SUITE(motion_report_suite) {
     RUN_TEST(a_step_move_reaches_only_a_motor_that_counts);
     RUN_TEST(a_count_on_the_other_axis_keeps_the_longer_deadline);
     RUN_TEST(two_counts_together_get_the_time_of_both);
+    RUN_TEST(counts_that_run_together_get_the_longer_deadline);
     RUN_TEST(a_count_replacing_one_on_its_axis_has_its_own_deadline);
     RUN_TEST(the_frame_is_offered_only_where_it_is_known);
     RUN_TEST(the_frame_follows_the_zoom);

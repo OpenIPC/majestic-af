@@ -34,6 +34,9 @@ typedef struct Actuator {
     // it actually drives the motor; motion.c then says nothing, rather than
     // reporting from the verbs, which only say what was asked.
     bool reports_motion;
+    // True when counts on pan and tilt run at the same time. Two of them then
+    // take as long as the longer one, and otherwise as long as both added up.
+    bool axes_together;
     // True when emit() steps pan/tilt at the `speed` it is given (1..63, 63 the
     // board's top rate; 0 its configured rate, as before). Only such a backend
     // is handed a speed, and only then does the capability line offer one
@@ -61,6 +64,10 @@ typedef struct Actuator {
     // ms, from the backend's own timing, for the counted move's safety
     // deadline. NON-BLOCKING. NULL: the motion layer assumes its own bound.
     long (*step_ms)(enum PtzVerb v, int speed);
+    // Optional, with step_ms: how much longer than its steps a counted move of
+    // `v` can take when asked for now, in ms, because the head has to brake and
+    // turn back first. Added to the deadline. NON-BLOCKING. NULL: no longer.
+    long (*turn_ms)(enum PtzVerb v);
     // Optional, with move_steps: the steps that turn the head by one whole
     // frame of the picture, across and down, from the board's own
     // measurement. False (or NULL) where that is not known; only where it is
