@@ -1505,6 +1505,25 @@ TEST a_clock_lost_during_a_move_withdraws_the_position(void) {
     PASS();
 }
 
+// The bus fails while both motors turn, and comes back a minute later with no
+// verb asked meanwhile: both motors are switched off then.
+static void bus_down(void) { fake_fail_after(0); }
+static void bus_up(void) { fake_fail_after(-1); }
+TEST motors_left_on_by_a_bus_failure_go_off_when_it_answers(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    long long t0 = fake_now_ms();
+    fake_at_ms(t0 + 400, bus_down);
+    fake_at_ms(t0 + 60000, bus_up);
+    ASSERT(ACT.emit(PTZ_UPRIGHT, 0));
+    wait_idle();
+    ASSERT(logged("answers again"));
+    ASSERT_FALSE(fake_holding(MS6_PAN));
+    ASSERT_FALSE(fake_holding(MS6_TILT));
+    PASS();
+}
+
 // close() during a held move: the thread brakes, the motor is idle, the coil at rest, the stop reported, the position saved, the device
 // closed.
 TEST close_while_moving(void) {
@@ -2385,6 +2404,7 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(no_clock_after_open_is_found_by_the_first_move);
     RUN_TEST(a_bus_failure_withdraws_the_position);
     RUN_TEST(a_clock_lost_during_a_move_withdraws_the_position);
+    RUN_TEST(motors_left_on_by_a_bus_failure_go_off_when_it_answers);
     RUN_TEST(close_while_moving);
     RUN_TEST(a_counted_move_switches_its_motor_off_at_the_end);
     RUN_TEST(a_held_move_keeps_its_motor_on_until_the_stop);

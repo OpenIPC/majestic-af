@@ -167,6 +167,9 @@ void ms32006_set_io(const Ms6Io *test_io) { io = test_io ? test_io : &real_io; }
 #define MS6_POLL_MS 2
 // How often a still head waiting out calibrate_after_idle_ms looks for work.
 #define MS6_POLL_IDLE_MS 100
+// How many times the stepping thread looks for a chip that stopped answering
+// with a motor on, MS6_PROBE_MS apart. A refused verb looks again after that.
+#define MS6_OFF_PROBES 30
 
 static pthread_mutex_t s_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -229,6 +232,9 @@ static unsigned char s_coil = 0;   // the coil bit a day or night verb asked for
 static enum Ms6Health s_health = MS6_HEALTHY;
 static bool s_probe_wanted = false;
 static long long s_probe_at;
+// Probes the stepping thread has made by itself since a motor could not be
+// switched off.
+static int s_off_probes = 0;
 // The last open found no chip that runs, when, and what was wrong: for the
 // back-off, and so the reason is logged once and not on every retry.
 // The stored positions, in steps; -1 on an axis the preset does not cover,
@@ -512,12 +518,14 @@ static bool outputs_off(int axis) {
 // outputs_off() for an axis at rest. A move given up on after a failed read may
 // still be running, so nothing is written until the indexer reads idle. A
 // failed transfer is tried again, because the motor would otherwise carry
-// current until the next move. False when it does not end, or keeps failing.
+// current until the next move. False when it does not end, or keeps failing;
+// the axis then stays armed, and the stepping thread tries again once the chip
+// answers.
 static bool release(int axis) {
-    s_armed[axis] = false;
     for (int i = 1;; i++) {
         int b = idle_wait(axis);
         if (b == 0 && outputs_off(axis)) {
+            s_armed[axis] = false;
             return true;
         }
         if (b == 1 || i == MS6_TRIES) {
@@ -1421,8 +1429,17 @@ static void *step_thread(void *arg) {
         // An axis that still holds a direction has its move interrupted by a
         // filter pulse and keeps its outputs on.
         int idle = -1;
-        for (int a = 0; a < MS6_AXES && idle < 0; a++) {
-            idle = s_armed[a] && !s_dir[a] && !s_stuck[a] ? a : -1;
+        bool armed = false;
+        for (int a = 0; a < MS6_AXES; a++) {
+            bool off = s_armed[a] && !s_dir[a] && !s_stuck[a];
+            armed = armed || off;
+            idle = idle < 0 && off ? a : idle;
+        }
+        // A chip that does not answer is not written to until it does.
+        if (s_health == MS6_SILENT) {
+            idle = -1;
+        } else {
+            s_off_probes = 0;
         }
         if (idle >= 0) {
             pthread_mutex_unlock(&s_mu);
@@ -1481,6 +1498,20 @@ static void *step_thread(void *arg) {
                 // is taken within this sleep.
                 pthread_mutex_unlock(&s_mu);
                 io->sleep_ms(wait_ms < MS6_POLL_IDLE_MS ? wait_ms : MS6_POLL_IDLE_MS);
+                pthread_mutex_lock(&s_mu);
+                continue;
+            }
+            if (armed && s_health == MS6_SILENT && s_off_probes < MS6_OFF_PROBES) {
+                // A motor left on when the chip stopped answering. The
+                // start-up switches both off once the chip answers again.
+                long long due = s_probe_at + MS6_PROBE_MS - io->now_ms();
+                if (due <= 0) {
+                    s_off_probes++;
+                    s_probe_wanted = true;
+                    continue;
+                }
+                pthread_mutex_unlock(&s_mu);
+                io->sleep_ms(due < MS6_POLL_IDLE_MS ? (long)due : MS6_POLL_IDLE_MS);
                 pthread_mutex_lock(&s_mu);
                 continue;
             }
