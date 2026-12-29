@@ -205,7 +205,9 @@ static int s_pos[MS6_AXES];
 static bool s_known[MS6_AXES];
 static bool s_lost[MS6_AXES];
 // Per axis, under s_mu: known, but steps may have been lost since. It is
-// calibrated once the head has stood still, and not saved until then.
+// calibrated once the head has stood still, and not saved until then. On a head
+// that does not calibrate unprompted (s_lost is set too) the position is
+// withdrawn once the axis stands still, and limits the move until then.
 static bool s_slipped[MS6_AXES];
 static bool s_calibrating = false;
 static bool s_starting = false;
@@ -831,17 +833,29 @@ static void fault_locked(int axis, enum Ran r) {
 
 // `axis` stopped from speed. A head that may calibrate unprompted does so once it
 // stands still. On another the position is withdrawn, as after a fault, so
-// the head is not driven into a stop on a wrong count. Under s_mu.
-static void slipped_locked(int axis) {
-    if (!s_known[axis] || !limited(axis)) {
+// the head is not driven into a stop on a wrong count. While the axis still
+// turns, the count is kept until it stands still: it is the only limit the
+// move has, and a held move would otherwise run on into the stop. Under s_mu.
+static void slipped_locked(int axis, bool turning) {
+    if (!s_known[axis] || !limited(axis) || s_slipped[axis]) {
         return;
     }
     if (s_cfg.calibrate) {
         s_slipped[axis] = true;
-    } else {
+        return;
+    }
+    s_lost[axis] = true;
+    s_slipped[axis] = turning;
+    s_known[axis] = turning;
+    log_w("ms32006: %s stays still after this move until it is calibrated", axis_name(axis));
+}
+
+// `axis` has ended a move. Under s_mu.
+static void at_rest_locked(int axis) {
+    // A move that stopped from speed and is still wanted is begun again.
+    if (s_slipped[axis] && s_lost[axis] && !s_dir[axis]) {
         s_known[axis] = false;
-        s_lost[axis] = true;
-        log_w("ms32006: %s stays still after this move until it is calibrated", axis_name(axis));
+        s_slipped[axis] = false;
     }
 }
 
@@ -944,7 +958,7 @@ static void cal_moved_locked(const Move *m) {
     s_slipped[a] = false;
     s_travelled[a] = 0;
     if (m->slipped) {
-        slipped_locked(a);
+        slipped_locked(a, false);
     }
     // An extension during the move may have sent the axis on to home.
     s_cal_placed[a] = cal_target_locked(a) == s_cal_at[a];
@@ -1214,7 +1228,7 @@ static Ms6Segment next_verb_segment(Move *m) {
     count_moved_locked(m);
     if (m->slipped) {
         m->slipped = false;
-        slipped_locked(a);
+        slipped_locked(a, true);
     }
     int ahead = m->given - m->done;
     int brake = ms6_brake_steps(&s_cfg, a, m->hz);
@@ -1304,6 +1318,9 @@ static void run_moves(void) {
                 }
                 on[a] = false;
                 wait = 0;
+                pthread_mutex_lock(&s_mu);
+                at_rest_locked(a);
+                pthread_mutex_unlock(&s_mu);
                 if (r == RAN_OK) {
                     continue;   // the next pass begins it again or switches it off
                 }
@@ -1312,6 +1329,7 @@ static void run_moves(void) {
                 pthread_mutex_unlock(&s_mu);
             } else {
                 pthread_mutex_lock(&s_mu);
+                at_rest_locked(a);
                 bool idle = s_armed[a] && !s_dir[a];
                 pthread_mutex_unlock(&s_mu);
                 if (!idle || switch_off(a)) {

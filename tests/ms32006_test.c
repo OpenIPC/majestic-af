@@ -810,6 +810,27 @@ TEST a_late_thread_costs_the_position(void) {
     PASS();
 }
 
+// The same with a held move on a head that does not calibrate by itself. The
+// move has no count of its own, so the position it started from keeps it off
+// the stop until it is stopped, and is withdrawn then. The model has no stops
+// here, so a move that ran past the travel shows.
+TEST a_late_thread_keeps_the_limit_of_a_held_move(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    long long t0 = fake_now_ms();
+    fake_at_ms(t0 + 700, stall_200);
+    fake_at_ms(t0 + 6000, do_stop);
+    ASSERT(ACT.emit(PTZ_RIGHT, 0));
+    wait_idle();
+    ASSERT(logged("ran out of steps"));
+    ASSERT(logged("stays still after this move"));
+    ASSERT_EQ(7360, fake_head(MS6_PAN));
+    ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
+    ASSERT(wait_pos(-1, 620));
+    PASS();
+}
+
 // The chip gets too hot in the middle of a move: the head has not gone where
 // the count says, so the axis is refused until the chip has cooled down and
 // the head was calibrated.
@@ -2317,6 +2338,7 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(a_count_while_turning_starts_from_the_position);
     RUN_TEST(a_late_thread_restarts_from_the_ramp);
     RUN_TEST(a_late_thread_costs_the_position);
+    RUN_TEST(a_late_thread_keeps_the_limit_of_a_held_move);
     RUN_TEST(too_hot_ends_the_move_and_the_position);
     RUN_TEST(speed_scales_the_step_rate);
     RUN_TEST(a_counted_move_is_exact_and_inside_its_deadline);
