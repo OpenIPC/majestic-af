@@ -167,8 +167,9 @@ void ms32006_set_io(const Ms6Io *test_io) { io = test_io ? test_io : &real_io; }
 #define MS6_POLL_MS 2
 // How often a still head waiting out calibrate_after_idle_ms looks for work.
 #define MS6_POLL_IDLE_MS 100
-// How many times the stepping thread looks for a chip that stopped answering
-// with a motor on, MS6_PROBE_MS apart. A refused verb looks again after that.
+// How many times the stepping thread tries by itself, MS6_PROBE_MS apart, to
+// switch off a motor whose switch-off failed. A refused verb looks again after
+// that.
 #define MS6_OFF_PROBES 30
 
 static pthread_mutex_t s_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -232,8 +233,9 @@ static unsigned char s_coil = 0;   // the coil bit a day or night verb asked for
 static enum Ms6Health s_health = MS6_HEALTHY;
 static bool s_probe_wanted = false;
 static long long s_probe_at;
-// Probes the stepping thread has made by itself since a motor could not be
-// switched off.
+// After a switch-off failed: when it is tried again, and how many times the
+// stepping thread has tried by itself since.
+static long long s_off_retry_ms = 0;
 static int s_off_probes = 0;
 // The last open found no chip that runs, when, and what was wrong: for the
 // back-off, and so the reason is logged once and not on every retry.
@@ -1300,6 +1302,8 @@ static bool movable_locked(int axis) {
 static bool switch_off(int axis) {
     bool ok = release(axis);
     pthread_mutex_lock(&s_mu);
+    s_off_retry_ms = ok ? 0 : io->now_ms() + MS6_PROBE_MS;
+    s_off_probes = ok ? 0 : s_off_probes + 1;
     if (!ok && s_health == MS6_HEALTHY) {
         end_moves_locked();
         s_health = MS6_SILENT;
@@ -1427,6 +1431,7 @@ static void *step_thread(void *arg) {
                     // The start-up cannot see the clock (chip_start), so
                     // the chip is driven again and its next move tells.
                     s_health = h;
+                    s_off_probes = 0;
                     log_i("ms32006: the chip answers again; the next move shows whether it runs");
                 }
             }
@@ -1441,11 +1446,11 @@ static void *step_thread(void *arg) {
             armed = armed || off;
             idle = idle < 0 && off ? a : idle;
         }
-        // A chip that does not answer is not written to until it does.
-        if (s_health == MS6_SILENT) {
+        // A chip that does not answer is not written to until it does, and a
+        // failed switch-off is not tried again at once.
+        if (s_health == MS6_SILENT || io->now_ms() < s_off_retry_ms ||
+            s_off_probes >= MS6_OFF_PROBES) {
             idle = -1;
-        } else {
-            s_off_probes = 0;
         }
         if (idle >= 0) {
             pthread_mutex_unlock(&s_mu);
@@ -1507,13 +1512,16 @@ static void *step_thread(void *arg) {
                 pthread_mutex_lock(&s_mu);
                 continue;
             }
-            if (armed && s_health == MS6_SILENT && s_off_probes < MS6_OFF_PROBES) {
-                // A motor left on when the chip stopped answering. The
-                // start-up switches both off once the chip answers again.
-                long long due = s_probe_at + MS6_PROBE_MS - io->now_ms();
+            if (armed && s_off_probes < MS6_OFF_PROBES) {
+                // A motor whose switch-off failed. When that made the chip
+                // silent, the start-up switches both motors off once it
+                // answers again. Otherwise the switch-off is tried again.
+                bool silent = s_health == MS6_SILENT;
+                long long at = silent ? s_probe_at + MS6_PROBE_MS : s_off_retry_ms;
+                long long due = at - io->now_ms();
                 if (due <= 0) {
-                    s_off_probes++;
-                    s_probe_wanted = true;
+                    s_off_probes += silent;
+                    s_probe_wanted = silent;
                     continue;
                 }
                 pthread_mutex_unlock(&s_mu);
@@ -1610,6 +1618,8 @@ static bool ms6_open(void) {
     s_moved_at = io->now_ms();
     s_health = MS6_HEALTHY;
     s_stuck[MS6_PAN] = s_stuck[MS6_TILT] = false;
+    s_off_retry_ms = 0;
+    s_off_probes = 0;
     s_probe_wanted = false;
     s_dirty = s_pos_saved = false;
     s_run = 1;

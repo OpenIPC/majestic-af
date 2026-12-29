@@ -1528,6 +1528,25 @@ TEST motors_left_on_by_a_bus_failure_go_off_when_it_answers(void) {
     PASS();
 }
 
+// The chip runs hot and the bus fails just after: the switch-off fails with
+// the health already set, and is tried again 10 s apart until the stepping
+// thread gives up and waits.
+static void heat_then_bus(void) {
+    fake_heat(true);
+    fake_at_ms(fake_now_ms() + 30, bus_down);
+}
+TEST a_failed_switch_off_while_hot_is_spaced_out(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_at_ms(fake_now_ms() + 500, heat_then_bus);
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 2000, 0));
+    wait_idle();
+    ASSERT(t_waiting);
+    ASSERT(logged("over temperature"));
+    PASS();
+}
+
 // close() during a held move: the thread brakes, the motor is idle, the coil at rest, the stop reported, the position saved, the device
 // closed.
 TEST close_while_moving(void) {
@@ -2409,6 +2428,7 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(a_bus_failure_withdraws_the_position);
     RUN_TEST(a_clock_lost_during_a_move_withdraws_the_position);
     RUN_TEST(motors_left_on_by_a_bus_failure_go_off_when_it_answers);
+    RUN_TEST(a_failed_switch_off_while_hot_is_spaced_out);
     RUN_TEST(close_while_moving);
     RUN_TEST(a_counted_move_switches_its_motor_off_at_the_end);
     RUN_TEST(a_held_move_keeps_its_motor_on_until_the_stop);
