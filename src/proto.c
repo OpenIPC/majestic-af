@@ -1,5 +1,6 @@
 #include "proto.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include <majestic/af_plugin_abi.h>
@@ -480,6 +481,59 @@ bool ptz_step_command_parse(const char *s, PtzStepCommand *out) {
     cmd.steps = (int)v;
     if (c2) {
         if (!command_field(c2 + 1, c2 + 1 + strlen(c2 + 1), 1, 100, &v)) {
+            return false;
+        }
+        cmd.speed = (int)v;
+    }
+    *out = cmd;
+    return true;
+}
+
+// A plain decimal, an optional '-', digits and at most one point: strtod alone
+// would take "nan", "0x1", "1e9" and leading blanks.
+static bool turn_field(const char *s, const char *end, double *out) {
+    const char *p = s;
+    int digits = 0, points = 0;
+    if (p < end && *p == '-') {
+        p++;
+    }
+    for (; p < end; p++) {
+        if (*p == '.') {
+            points++;
+        } else if (*p >= '0' && *p <= '9') {
+            digits++;
+        } else {
+            return false;
+        }
+    }
+    if (!digits || points > 1) {
+        return false;
+    }
+    double v = strtod(s, NULL);
+    if (v < -PTZ_TURN_MAX || v > PTZ_TURN_MAX) {
+        return false;
+    }
+    *out = v;
+    return true;
+}
+
+bool ptz_turn_command_parse(const char *s, PtzTurnCommand *out) {
+    if (!s || !out) {
+        return false;
+    }
+    const char *c1 = strchr(s, ':');
+    if (!c1) {
+        return false;
+    }
+    const char *c2 = strchr(c1 + 1, ':');
+    const char *end = c1 + 1 + strlen(c1 + 1);
+    PtzTurnCommand cmd = {0, 0, 0};
+    if (!turn_field(s, c1, &cmd.right) || !turn_field(c1 + 1, c2 ? c2 : end, &cmd.up)) {
+        return false;
+    }
+    if (c2) {
+        long v;
+        if (!command_field(c2 + 1, end, 1, 100, &v)) {
             return false;
         }
         cmd.speed = (int)v;

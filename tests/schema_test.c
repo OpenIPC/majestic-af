@@ -342,20 +342,20 @@ TEST the_readers_ask_for_the_declared_key(void) {
 
 // A value the owner wrote outside the range is not used, and the log says so,
 // once: some keys are read on every retry of an open. Whatever the value: 0 is
-// as wrong for presetMs as 2500 is for frameWidth. A key majestic.yaml does not
+// as wrong for presetMs as 100500 is for frameWidth. A key majestic.yaml does not
 // hold says nothing, whatever config_get_int answers for it.
 TEST a_value_out_of_range_is_said_once(void) {
     logs = 0;
     cfg_key = "frameWidth";
-    cfg_str = "2500";
-    cfg_int = 2500;
+    cfg_str = "100500";
+    cfg_int = 100500;
     ASSERT_EQ(0, setting_int(&SET_FRAME_WIDTH));
     ASSERT_EQ(1, logs);
-    ASSERT(strstr(last_log, "ptz.frameWidth=2500 is outside 0..2000; using 0") != NULL);
+    ASSERT(strstr(last_log, "ptz.frameWidth=100500 is outside 0..100000; using 0") != NULL);
     ASSERT_EQ(0, setting_int(&SET_FRAME_WIDTH));
     ASSERT_EQ(1, logs);
-    cfg_str = "3000";   // another value is said again
-    cfg_int = 3000;
+    cfg_str = "200000";   // another value is said again
+    cfg_int = 200000;
     ASSERT_EQ(0, setting_int(&SET_FRAME_WIDTH));
     ASSERT_EQ(2, logs);
     cfg_key = "presetMs";

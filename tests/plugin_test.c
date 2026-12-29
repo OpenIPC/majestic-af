@@ -38,6 +38,14 @@ bool af_ptz_step(enum PtzVerb v, int steps, int pct) {
     (void)v, (void)steps, (void)pct;
     return true;
 }
+static enum MotionTurn turn_answer;
+static double turn_right, turn_up;
+static int turn_speed, turns;
+enum MotionTurn af_ptz_turn(double right, double up, int pct) {
+    turns++;
+    turn_right = right, turn_up = up, turn_speed = pct;
+    return turn_answer;
+}
 bool af_ptz_position(double *pan, double *tilt, bool *pan_known, bool *tilt_known) {
     (void)pan, (void)tilt;
     *pan_known = *tilt_known = false;
@@ -124,6 +132,25 @@ TEST calibrate_takes_nothing_more(void) {
     PASS();
 }
 
+// A turn by a share of the picture: both axes in one command, three answers.
+TEST a_turn_is_a_share_of_the_picture(void) {
+    turn_answer = MOTION_TURN_MOVING;
+    ASSERT_STR_EQ("moving", af_plugin_call("ptzturn", "0.25:-0.5:40"));
+    ASSERT_IN_RANGE(0.25, turn_right, 1e-9);
+    ASSERT_IN_RANGE(-0.5, turn_up, 1e-9);
+    ASSERT_EQ(40, turn_speed);
+    turn_answer = MOTION_TURN_THERE;
+    ASSERT_STR_EQ("there", af_plugin_call("ptzturn", "0:0"));
+    ASSERT_EQ(0, turn_speed);
+    turn_answer = MOTION_TURN_REFUSED;
+    ASSERT_STR_EQ("unavailable", af_plugin_call("ptzturn", "1:1"));
+    ASSERT_EQ(3, turns);
+    ASSERT_EQ(NULL, af_plugin_call("ptzturn", "right:20"));
+    ASSERT_EQ(NULL, af_plugin_call("ptzturn", ""));
+    ASSERT_EQ(3, turns);
+    PASS();
+}
+
 // The verbs and the capability line are answered as before.
 TEST the_other_verbs_are_unchanged(void) {
     reset();
@@ -162,6 +189,7 @@ TEST a_start_sets_the_filter_and_books_no_pass(void) {
 SUITE(plugin_suite) {
     RUN_TEST(calibrate_answers_what_the_engine_says);
     RUN_TEST(calibrate_takes_nothing_more);
+    RUN_TEST(a_turn_is_a_share_of_the_picture);
     RUN_TEST(the_other_verbs_are_unchanged);
     RUN_TEST(a_start_sets_the_filter_and_books_no_pass);
 }

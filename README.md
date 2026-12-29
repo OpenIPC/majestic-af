@@ -165,8 +165,12 @@ Where the board has measured no `headPanFrame`/`headTiltFrame`, the plugin works
 frame out from the travel, the travel in degrees and the field of view at the zoom
 the lens is at now: `2·atan(tan(fov/2) / magnification)` of the travel's degrees. The
 capability line then says ` frame=WxH`, which narrows as the lens zooms in, and the
-core offers ONVIF RelativeMove in the field-of-view space. A frame whose half does
-not fit one counted move (`2 × 1000` steps) is not offered.
+core offers ONVIF RelativeMove in the field-of-view space. ` turn=1` beside it says
+the plugin takes `ptzturn`, a turn given as a share of the picture. The plugin works
+out the steps itself, so a turn may be longer than the 1000 steps of one `ptzstep`.
+It answers `unavailable`, and moves nothing, when either axis takes no move now, or for
+more than one frame on an axis whose position is not known: that one has no limit to
+stop at.
 
 A camera with two motors on two wires -- a speed dome whose zoom/focus lens and
 pan/tilt base are separate (the HI3516D_N81820 dome: an MS41908M lens on SPI, a

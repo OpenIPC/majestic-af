@@ -39,8 +39,7 @@ typedef struct GsConfig {
     // How many steps turn the head by one whole frame of the picture, across
     // (pan) and down (tilt), measured on the board by image shift: what turns
     // a point tapped on the picture into a move that centres it. 0 = unknown,
-    // and then nothing offers that. At most 2 x PTZ_STEPS_MAX: a point at the
-    // edge is half a frame away, and that must fit one counted move.
+    // and then nothing offers that. At most PTZ_PICTURE_STEPS_MAX.
     int frame_steps[GS_AXES];
 } GsConfig;
 

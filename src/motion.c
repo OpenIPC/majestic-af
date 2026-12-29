@@ -1,5 +1,6 @@
 #include "motion.h"
 
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -892,6 +893,13 @@ bool motion_position(double *pan, double *tilt, bool *pan_known, bool *tilt_know
     return *pan_known || *tilt_known;
 }
 
+// Whether the motor that owns `v` (as mirrored for the head) takes it right now,
+// counted if `steps` > 0. Under mo_mu.
+static bool takes_locked(enum PtzVerb v, int steps) {
+    const Actuator *a = mo_open ? owner(v) : NULL;
+    return a && a->has(v) && (steps == 0 || a->move_steps) && (!a->admits || a->admits(v));
+}
+
 bool motion_step(enum PtzVerb v, int steps, int pct) {
     if (steps <= 0 || !ptz_verb_is_pantilt(v)) {
         return false;
@@ -923,8 +931,7 @@ static bool move(enum PtzVerb v, int ms, int pct, int steps) {
     // running autofocus pass and clear the focus bookkeeping on its way to being
     // refused, which is a rejected request with side effects.
     pthread_mutex_lock(&mo_mu);
-    const Actuator *a = mo_open ? owner(v) : NULL;
-    bool can = a && a->has(v) && (steps == 0 || a->move_steps) && (!a->admits || a->admits(v));
+    bool can = takes_locked(v, steps);
     pthread_mutex_unlock(&mo_mu);
     if (!can) {
         return false;
@@ -939,7 +946,7 @@ static bool move(enum PtzVerb v, int ms, int pct, int steps) {
     }
 
     pthread_mutex_lock(&mo_mu);
-    a = mo_open ? owner(v) : NULL;
+    const Actuator *a = mo_open ? owner(v) : NULL;
     if (!a) {
         pthread_mutex_unlock(&mo_mu);   // closed under us between the two locks
         return false;
@@ -1368,8 +1375,7 @@ static bool motion_frame_measured(const Actuator *pt, int *w, int *h) {
 // The same, worked out where the board measured none: the head's travel in steps
 // and in degrees, and the lens's field of view at the zoom it is at now, so the
 // line says the frame at the zoom the lens is at when it is asked for.
-// Both axes or neither: a frame of one is no frame. And only one whose half fits
-// a counted move, since a point at the picture's edge is half a frame away.
+// Both axes or neither: a frame of one is no frame.
 // A lens that zooms and has not said its magnification yet may be at any zoom,
 // so it has no frame until it does; a lens that does not zoom is at its widest.
 static bool motion_frame_from_fov(const Actuator *pt, bool zooms, int *w, int *h) {
@@ -1389,12 +1395,70 @@ static bool motion_frame_from_fov(const Actuator *pt, bool zooms, int *w, int *h
                        fov_at(setting_number(&SET_LENS_FOV_H), mag));
     int fh = fov_steps(tilt, setting_number(&SET_HEAD_TILT_DEGREES),
                        fov_at(setting_number(&SET_LENS_FOV_V), mag));
-    if (fw <= 0 || fh <= 0 || fw > 2 * PTZ_STEPS_MAX || fh > 2 * PTZ_STEPS_MAX) {
+    if (fw <= 0 || fh <= 0) {
         return false;
     }
     *w = fw;
     *h = fh;
     return true;
+}
+
+// The frame this head turns by, for the capability line and for motion_turn():
+// what the board measured, else what its settings work out to. One wider than
+// PTZ_PICTURE_STEPS_MAX is a wrong setting, and would overflow a turn's deadline.
+static bool motion_frame(const Actuator *pt, bool zooms, int *w, int *h) {
+    return pt && pt->move_steps &&
+           (motion_frame_measured(pt, w, h) || motion_frame_from_fov(pt, zooms, w, h)) &&
+           *w <= PTZ_PICTURE_STEPS_MAX && *h <= PTZ_PICTURE_STEPS_MAX;
+}
+
+enum MotionTurn motion_turn(double right, double up, int pct) {
+    if (!(fabs(right) <= PTZ_TURN_MAX) || !(fabs(up) <= PTZ_TURN_MAX)) {
+        return MOTION_TURN_REFUSED;
+    }
+    motion_ready();
+    pthread_mutex_lock(&mo_mu);
+    const Actuator *pt = mo_open ? (mo_head ? mo_head : mo_act) : NULL;
+    const Actuator *lens = mo_open ? owner(PTZ_TELE) : NULL;
+    bool zooms = lens && lens->has(PTZ_TELE);
+    pthread_mutex_unlock(&mo_mu);
+    int fw = 0, fh = 0;
+    if (!motion_frame(pt, zooms, &fw, &fh)) {
+        return MOTION_TURN_REFUSED;
+    }
+    int pan = (int)lround(fabs(right) * fw);
+    int tilt = (int)lround(fabs(up) * fh);
+    if (!pan && !tilt) {
+        return MOTION_TURN_THERE;
+    }
+    enum PtzVerb across = right > 0 ? PTZ_RIGHT : PTZ_LEFT;
+    enum PtzVerb along = up > 0 ? PTZ_UP : PTZ_DOWN;
+    // Both axes are asked before either moves: a refused turn does nothing. An
+    // axis that does not know where it is has no limit to stop at, so it turns
+    // by one frame at the most.
+    double at_pan = 0, at_tilt = 0;
+    bool pan_known = false, tilt_known = false;
+    pthread_mutex_lock(&mo_mu);
+    bool can = (!pan || takes_locked(ptz_verb_mirror(across, mo_pan_invert, mo_tilt_invert), pan)) &&
+               (!tilt || takes_locked(ptz_verb_mirror(along, mo_pan_invert, mo_tilt_invert), tilt));
+    if (can && pt->position && !pt->position(&at_pan, &at_tilt, &pan_known, &tilt_known)) {
+        pan_known = tilt_known = false;
+    }
+    pthread_mutex_unlock(&mo_mu);
+    if (!can || (fabs(right) > 1 && !pan_known) || (fabs(up) > 1 && !tilt_known)) {
+        return MOTION_TURN_REFUSED;
+    }
+    if (pan && !motion_step(across, pan, pct)) {
+        return MOTION_TURN_REFUSED;
+    }
+    // The second count joins the first, so the two turn together.
+    if (tilt && !motion_step(along, tilt, pct)) {
+        if (pan) {
+            motion_halt();   // it did not reach the motor: not left half made
+        }
+        return MOTION_TURN_REFUSED;
+    }
+    return MOTION_TURN_MOVING;
 }
 
 // The Pelco family is the serial one by name (it reports its line once open);
@@ -1486,10 +1550,9 @@ const char *motion_describe(char *buf, size_t n) {
                  pt && pt->move_steps ? " steps=1" : "");
     }
     int fw = 0, fh = 0;
-    if (pt && pt->move_steps && (motion_frame_measured(pt, &fw, &fh) ||
-                                 motion_frame_from_fov(pt, has[PTZ_TELE], &fw, &fh))) {
+    if (motion_frame(pt, has[PTZ_TELE], &fw, &fh)) {
         size_t used_ = strlen(buf);
-        snprintf(buf + used_, n > used_ ? n - used_ : 0, " frame=%dx%d", fw, fh);
+        snprintf(buf + used_, n > used_ ? n - used_ : 0, " frame=%dx%d turn=1", fw, fh);
     }
     // Where the head is, where it can say (motion_position): a core asks
     // `ptzpos` only on this word. Whether it knows right now -- homed or not

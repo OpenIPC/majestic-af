@@ -357,6 +357,24 @@ TEST ptz_step_commands_parse_and_refuse(void) {
     PASS();
 }
 
+// The core's ptzturn command: two plain decimals and an optional speed.
+TEST ptz_turn_commands_parse_and_refuse(void) {
+    PtzTurnCommand c;
+    ASSERT(ptz_turn_command_parse("0.2500:-0.5000", &c));
+    ASSERT_IN_RANGE(0.25, c.right, 1e-9); ASSERT_IN_RANGE(-0.5, c.up, 1e-9);
+    ASSERT_EQ(0, c.speed);
+    ASSERT(ptz_turn_command_parse("-10:10:100", &c));
+    ASSERT_IN_RANGE(-10.0, c.right, 1e-9); ASSERT_IN_RANGE(10.0, c.up, 1e-9);
+    ASSERT_EQ(100, c.speed);
+    const char *bad[] = {"", "0.5", "0.5:", ":0.5", "10.1:0", "0:-11", "nan:0", "inf:0", "1e1:0",
+                         "0x1:0", " 1:0", "+1:0", "-:0", ".:0", "1.2.3:0", "--1:0", "0:0:0",
+                         "0:0:101", "0:0:", "0:0:5:1", "0,5:0"};
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) {
+        ASSERT_FALSEm(bad[i], ptz_turn_command_parse(bad[i], &c));
+    }
+    PASS();
+}
+
 // A head that turns the other way: each pan/tilt verb mirrored on the axes
 // asked, and every other verb left alone.
 TEST a_verb_mirrors_on_the_axes_asked(void) {
@@ -551,4 +569,5 @@ SUITE(proto_suite) {
     RUN_TEST(diagonals_are_one_frame_with_both_speeds);
     RUN_TEST(ptz_commands_parse_and_refuse);
     RUN_TEST(ptz_step_commands_parse_and_refuse);
+    RUN_TEST(ptz_turn_commands_parse_and_refuse);
 }

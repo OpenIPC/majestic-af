@@ -8,7 +8,7 @@
 
 #include "act_ms32006.h"   // the MS32006 head's ranges
 #include "act_ms41908.h"   // the MS41908 lens's defaults
-#include "proto.h"         // PTZ_STEPS_MAX
+#include "proto.h"         // PTZ_PICTURE_STEPS_MAX
 #include "majestic/af_plugin_abi.h"
 #include "majestic/log.h"
 
@@ -298,13 +298,13 @@ static const ActuatorChoice *af_trigger_at(unsigned i) {
 const Setting SET_AF_TRIGGER = STRING("afTrigger", "zoom_only", af_trigger_at,
     "Autofocus trigger axes", "Which PTZ axes trigger automatic refocus after stopping.");
 
-const Setting SET_FRAME_WIDTH = INT("frameWidth", 0, 0, 2000, "steps", "Frame pan travel",
-    "motorsd only: 1x pan travel in 10 ms steps (100 = 1 s, max 2000 so edge moves fit "
-    "ptzstep; 0 disables).");
+const Setting SET_FRAME_WIDTH = INT("frameWidth", 0, 0, PTZ_PICTURE_STEPS_MAX, "steps", "Frame pan travel",
+    "motorsd only: 1x pan travel in 10 ms steps (100 = 1 s). "
+    "0: not known.");
 
-const Setting SET_FRAME_HEIGHT = INT("frameHeight", 0, 0, 2000, "steps", "Frame tilt travel",
-    "motorsd only: 1x tilt travel in 10 ms steps (100 = 1 s, max 2000 so edge moves fit "
-    "ptzstep; 0 disables).");
+const Setting SET_FRAME_HEIGHT = INT("frameHeight", 0, 0, PTZ_PICTURE_STEPS_MAX, "steps", "Frame tilt travel",
+    "motorsd only: 1x tilt travel in 10 ms steps (100 = 1 s). "
+    "0: not known.");
 
 
 // ---- a pan/tilt head of stepper motors: gpiostep and ms32006 -----------------
@@ -348,11 +348,11 @@ const Setting SET_HEAD_TILT_CALIBRATE_SPEED = INT("headTiltCalibrateSpeed", 0, 0
     "steps/s", "Head tilt calibration speed",
     "gpiostep and ms32006 heads: the tilt rate of the seek into the stops. 0: the head's own.");
 
-const Setting SET_HEAD_PAN_FRAME = INT("headPanFrame", 0, 0, 2 * PTZ_STEPS_MAX, "steps",
+const Setting SET_HEAD_PAN_FRAME = INT("headPanFrame", 0, 0, PTZ_PICTURE_STEPS_MAX, "steps",
     "Head steps per frame across", "gpiostep head: the pan steps that turn the picture by "
     "its whole width, so a point tapped on it can be centred. 0: not known.");
 
-const Setting SET_HEAD_TILT_FRAME = INT("headTiltFrame", 0, 0, 2 * PTZ_STEPS_MAX, "steps",
+const Setting SET_HEAD_TILT_FRAME = INT("headTiltFrame", 0, 0, PTZ_PICTURE_STEPS_MAX, "steps",
     "Head steps per frame down", "gpiostep head: the tilt steps that turn the picture by its "
     "whole height. 0: not known.");
 

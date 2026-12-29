@@ -161,6 +161,20 @@ const char *af_plugin_call(const char *cmd, const char *val) {
         return ptz_reply;
     }
 
+    // "<right>:<up>[:<speed>]": the view turned by a share of the picture,
+    // offered as `turn=1` where the frame is known.
+    if (!strcmp(cmd, "ptzturn")) {
+        PtzTurnCommand c;
+        if (!ptz_turn_command_parse(val, &c)) {
+            return NULL;
+        }
+        switch (af_ptz_turn(c.right, c.up, c.speed)) {
+        case MOTION_TURN_MOVING: return "moving";
+        case MOTION_TURN_THERE:  return "there";
+        default:                 return "unavailable";
+        }
+    }
+
     // "": where the pan/tilt head is, offered as `position=1` on the capability
     // line where it can say: "pan=<p> tilt=<t>", -1..1 each, an axis it cannot
     // vouch for left out, "unknown" for neither. It never moves anything.

@@ -148,7 +148,7 @@ TEST running_chunks_stay_short_at_any_speed(void) {
 // step at is the head's own; the log says which.
 TEST config_refuses_nonsense(void) {
     GsConfig c;
-    cfg_lines("headPanTravel=-5\nheadTiltSpeed=1000\nheadPanFrame=2001\n");
+    cfg_lines("headPanTravel=-5\nheadTiltSpeed=1000\nheadPanFrame=100001\n");
     logs = 0;
     gs_config_read(&c);
     ASSERT_EQ(0, c.travel[GS_PAN]);
@@ -268,12 +268,12 @@ TEST frame_steps_come_from_the_board(void) {
     gs_config_read(&c);
     ASSERT_EQ(134, c.frame_steps[GS_PAN]);
     ASSERT_EQ(62, c.frame_steps[GS_TILT]);
-    cfg_lines("headPanFrame=2001\n");   // half of it must fit one counted move
+    cfg_lines("headPanFrame=100001\n");
     gs_config_read(&c);
     ASSERT_EQ(0, c.frame_steps[GS_PAN]);
-    cfg_lines("headPanFrame=2000\n");
+    cfg_lines("headPanFrame=2014\n");   // half of it is more than one ptzstep
     gs_config_read(&c);
-    ASSERT_EQ(2000, c.frame_steps[GS_PAN]);
+    ASSERT_EQ(2014, c.frame_steps[GS_PAN]);
     PASS();
 }
 
