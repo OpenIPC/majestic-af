@@ -8,18 +8,20 @@
 #include <string.h>
 
 #define XFER_US 250
-#define LOG_MAX 4096
+#define LOG_MAX 65536
 #define HOOKS 4
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static unsigned char regs[16];
 static long long now_us;
-static bool clock_on, device_ok, is_open, in_reset, stuck;
+static bool clock_on, device_ok, is_open, in_reset, hot;
+static int stuck = -1;   // the axis whose counts do not end
 static unsigned char status_base;
 static char device[64];
 static int address;
 static int fail_in;
-static bool fail_running, fail_arm_clear;
+static int fail_running;
+static int fail_arm_clears;
 static int late_pct;
 
 static struct {
@@ -33,6 +35,8 @@ static struct {
     int stall_hz;
     int head, stops;
     bool holding;
+    bool queued;         // a GO given while a count ran: its registers, kept
+    unsigned char next_arm, next_count, next_lo, next_hi;
 } ax[MS6_AXES];
 
 static FakeWrite write_log[LOG_MAX];
@@ -41,12 +45,15 @@ static FakeRun run_log[LOG_MAX];
 static int run_n;
 static FakePulse pulse_log[64];
 static int pulse_n;
-static bool coil_both, coil_running, go_running, arm_running;
+static bool coil_both, coil_running, go_full, arm_running;
 
 static struct {
     long long at_us;
     void (*fn)(void);
 } hooks[HOOKS];
+
+static void start_run(int a, unsigned char arm, unsigned char lo, unsigned char plo,
+                      unsigned char phi, long long at_us);
 
 static void end_run(int a) {
     if (!ax[a].running) {
@@ -57,7 +64,7 @@ static void end_run(int a) {
     ax[a].last_end_us = ax[a].end_us;
     regs[MS6_REG_CTRL] &= (unsigned char)~MS6_GO(a);
     bool stalled = ax[a].run >= 0 && run_log[ax[a].run].stalled;
-    if (!stalled) {
+    if (!stalled && !hot) {
         // Pan steps toward 0 with its direction bit set, tilt away from it.
         int sign = (a == MS6_PAN) == (ax[a].dir_bit != 0) ? -1 : 1;
         int to = ax[a].head + sign * ax[a].count;
@@ -71,8 +78,13 @@ static void end_run(int a) {
 // Bring the model up to its clock. Under mu.
 static void settle(void) {
     for (int a = 0; a < MS6_AXES; a++) {
-        if (ax[a].running && !stuck && now_us >= ax[a].end_us) {
+        while (ax[a].running && a != stuck && now_us >= ax[a].end_us) {
+            long long at = ax[a].end_us;
             end_run(a);
+            if (ax[a].queued) {
+                ax[a].queued = false;
+                start_run(a, ax[a].next_arm, ax[a].next_count, ax[a].next_lo, ax[a].next_hi, at);
+            }
         }
     }
 }
@@ -99,10 +111,13 @@ static void tick(long long us) {
 
 static bool any_running(void) { return ax[MS6_PAN].running || ax[MS6_TILT].running; }
 
-static void start_run(int a) {
-    unsigned char arm = regs[MS6_REG_ARM(a)];
-    int count = ((arm & 0x0F) << 8) | regs[MS6_REG_COUNT_LO(a)];
-    int period = ((regs[MS6_REG_PERIOD_HI(a)] & 0x3F) << 8) | regs[MS6_REG_PERIOD_LO(a)];
+static void start_run(int a, unsigned char arm, unsigned char lo, unsigned char plo,
+                      unsigned char phi, long long at_us) {
+    int count = ((arm & 0x0F) << 8) | lo;
+    int period = ((phi & 0x3F) << 8) | plo;
+    if (clock_on && count == 0) {
+        ax[a].counter = 0;
+    }
     if (!clock_on || !(arm & MS6_ARM) || count == 0) {
         return;   // the GO bit does not stay set
     }
@@ -113,8 +128,8 @@ static void start_run(int a) {
     ax[a].dir_bit = (arm & MS6_DIR) != 0;
     ax[a].count = count;
     ax[a].step_us = (long long)period * 128 * 1000000 / MS6_CLOCK_HZ;
-    ax[a].start_us = now_us;
-    ax[a].end_us = now_us + (long long)count * period * 128 * 1000000 / MS6_CLOCK_HZ *
+    ax[a].start_us = at_us;
+    ax[a].end_us = at_us + (long long)count * period * 128 * 1000000 / MS6_CLOCK_HZ *
                                 late_pct / 100;
     ax[a].counter = 0;
     regs[MS6_REG_CTRL] |= MS6_GO(a);
@@ -122,13 +137,13 @@ static void start_run(int a) {
         coil_running = true;
     }
     int hz = (int)(MS6_CLOCK_HZ / ((long)period * 128));
-    bool rest = now_us - ax[a].last_end_us > 50000;
+    bool rest = at_us - ax[a].last_end_us > 100;
     bool stalled = ax[a].stall_hz > 0 &&
-                   (rest ? hz > ax[a].stall_hz : hz > ax[a].last_hz + 150);
+                   (rest ? hz > ax[a].stall_hz : hz > ax[a].last_hz + 175);
     ax[a].last_hz = hz;
     ax[a].run = -1;
     if (run_n < LOG_MAX) {
-        FakeRun r = {a, ax[a].dir_bit, count, period, now_us, ax[a].end_us, stalled};
+        FakeRun r = {a, ax[a].dir_bit, count, period, at_us, ax[a].end_us, stalled};
         ax[a].run = run_n;
         run_log[run_n++] = r;
     }
@@ -162,11 +177,18 @@ static void write_ctrl(unsigned char val) {
         if (!(val & MS6_GO(a))) {
             continue;
         }
+        unsigned char arm = regs[MS6_REG_ARM(a)], lo = regs[MS6_REG_COUNT_LO(a)];
+        unsigned char plo = regs[MS6_REG_PERIOD_LO(a)], phi = regs[MS6_REG_PERIOD_HI(a)];
         if (ax[a].running) {
-            go_running = true;
+            go_full = go_full || ax[a].queued;
+            ax[a].queued = true;
+            ax[a].next_arm = arm;
+            ax[a].next_count = lo;
+            ax[a].next_lo = plo;
+            ax[a].next_hi = phi;
         } else {
-            ax[a].holding = (regs[MS6_REG_ARM(a)] & MS6_ARM) != 0;
-            start_run(a);
+            ax[a].holding = (arm & MS6_ARM) != 0;
+            start_run(a, arm, lo, plo, phi, now_us);
         }
     }
 }
@@ -179,7 +201,7 @@ static void write_mode(unsigned char val) {
         in_reset = true;
         status_base = 0;
         for (int a = 0; a < MS6_AXES; a++) {
-            ax[a].running = false;
+            ax[a].running = ax[a].queued = false;
             ax[a].counter = 0;
             regs[MS6_REG_PERIOD_LO(a)] = 0;
             regs[MS6_REG_PERIOD_HI(a)] = MS6_PERIOD_INIT;
@@ -196,7 +218,7 @@ static void write_mode(unsigned char val) {
 
 static bool failing(void) {
     if (fail_running && any_running()) {
-        fail_running = false;
+        fail_running--;
         return true;
     }
     if (fail_in < 0) {
@@ -235,7 +257,8 @@ static int f_read(unsigned char reg) {
         v = regs[reg];
         for (int a = 0; a < MS6_AXES; a++) {
             if (reg == MS6_REG_STATUS(a)) {
-                v = status_base | (ax[a].running ? MS6_ST_RUNNING : 0);
+                v = status_base | (ax[a].running ? MS6_ST_RUNNING : 0) |
+                    (ax[a].queued ? MS6_ST_QUEUED : 0) | (hot ? MS6_ST_HOT : 0);
             } else if (reg == MS6_REG_COUNTER(a)) {
                 v = ax[a].counter;
                 if (ax[a].running && ax[a].step_us > 0) {
@@ -253,9 +276,10 @@ static bool f_write(unsigned char reg, unsigned char val) {
     pthread_mutex_lock(&mu);
     bool ok = is_open && !failing() && reg < 16;
     for (int a = 0; a < MS6_AXES && ok; a++) {
-        if (reg == MS6_REG_ARM(a) && val == 0 && fail_arm_clear) {
-            fail_arm_clear = ok = false;
-        } else if (reg == MS6_REG_ARM(a) && ax[a].running) {
+        if (reg == MS6_REG_ARM(a) && val == 0 && fail_arm_clears > 0) {
+            fail_arm_clears--;
+            ok = false;
+        } else if (reg == MS6_REG_ARM(a) && val == 0 && ax[a].running) {
             arm_running = true;
         }
     }
@@ -295,13 +319,15 @@ void fake_reset(void) {
     memset(hooks, 0, sizeof hooks);
     now_us = 0;
     clock_on = device_ok = true;
-    is_open = in_reset = stuck = false;
+    is_open = in_reset = hot = false;
+    stuck = -1;
     status_base = MS6_ST_ALIVE;
     fail_in = -1;
     late_pct = 100;
     write_n = run_n = pulse_n = 0;
-    coil_both = coil_running = go_running = arm_running = false;
-    fail_running = fail_arm_clear = false;
+    coil_both = coil_running = go_full = arm_running = false;
+    fail_running = 0;
+    fail_arm_clears = 0;
     for (int a = 0; a < MS6_AXES; a++) {
         ax[a].last_end_us = LLONG_MIN / 2;
     }
@@ -421,8 +447,8 @@ FakePulse fake_pulse_at(int i) {
 
 bool fake_coil_both(void) { return coil_both; }
 bool fake_coil_while_running(void) { return coil_running; }
-bool fake_go_while_running(void) { return go_running; }
-bool fake_arm_while_running(void) { return arm_running; }
+bool fake_go_while_full(void) { return go_full; }
+bool fake_off_while_running(void) { return arm_running; }
 
 bool fake_holding(int axis) {
     pthread_mutex_lock(&mu);
@@ -472,15 +498,15 @@ void fake_fail_after(int transfers) {
     pthread_mutex_unlock(&mu);
 }
 
-void fake_fail_once_running(void) {
+void fake_fail_running(int n) {
     pthread_mutex_lock(&mu);
-    fail_running = true;
+    fail_running = n;
     pthread_mutex_unlock(&mu);
 }
 
-void fake_fail_once_arm_clear(void) {
+void fake_fail_arm_clears(int n) {
     pthread_mutex_lock(&mu);
-    fail_arm_clear = true;
+    fail_arm_clears = n;
     pthread_mutex_unlock(&mu);
 }
 
@@ -490,8 +516,14 @@ void fake_late(int pct) {
     pthread_mutex_unlock(&mu);
 }
 
-void fake_stick(bool on) {
+void fake_heat(bool on) {
     pthread_mutex_lock(&mu);
-    stuck = on;
+    hot = on;
+    pthread_mutex_unlock(&mu);
+}
+
+void fake_stick(int axis) {
+    pthread_mutex_lock(&mu);
+    stuck = axis;
     pthread_mutex_unlock(&mu);
 }

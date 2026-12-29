@@ -420,7 +420,7 @@ TEST an_unset_key_reads_its_default(void) {
     ASSERT(setting_bool(&SET_LENS_AUTOFOCUS));
     ASSERT(setting_bool(&SET_HEAD_RESTORE));
     ASSERT(setting_bool(&SET_LENS_HISILICON));
-    ASSERT_EQ(600, setting_int(&SET_HEAD_RAMP_STEPS));
+    ASSERT_EQ(60, setting_int(&SET_HEAD_RAMP_STEPS));
     ASSERT_EQ(-1, setting_int(&SET_HEAD_CALIBRATE_OVER));
     cfg_key = "lensAutofocus";   // held, and false
     cfg_str = "false";

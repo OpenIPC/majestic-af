@@ -826,7 +826,8 @@ static int speed_units(int pct) {
 
 // A step move ends by itself; its deadline is only the watchdog's safety net.
 // It allows half as long again as the actuator says the steps take (step_ms),
-// or 100 ms a step where it does not say, and a second more. A move cut short
+// or 100 ms a step where it does not say, a second more, and what the actuator
+// says a head that is turning needs to brake and come back (turn_ms). A move cut short
 // here would leave the head off its target.
 #define MOTION_STEP_MS_PER_STEP 100
 #define MOTION_STEP_SLACK_MS 1000
@@ -966,6 +967,7 @@ static bool move(enum PtzVerb v, int ms, int pct, int steps) {
         long per = a->step_ms(v, speed);
         if (per > 0) {
             ms = (int)(steps * per * 3 / 2 + MOTION_STEP_SLACK_MS);
+            ms += a->turn_ms ? (int)a->turn_ms(v) : 0;
         }
     }
     bool sent = steps > 0 ? a->move_steps && a->move_steps(v, steps, speed)
@@ -979,10 +981,10 @@ static bool move(enum PtzVerb v, int ms, int pct, int steps) {
         return false;
     }
     // A counted move while a count still runs on the other axis joins it --
-    // the actuator runs both (act_gpiostep's arm), taking turns between the
-    // axes -- so the safety net is what is left of the first plus all of the
-    // second, never cutting either count short. A count on the same axis
-    // replaces the one there, and its deadline is its own.
+    // the actuator runs both -- so the safety net has to cover both: the later
+    // of the two deadlines where the axes turn together, and what is left of the
+    // first plus all of the second where they take turns (act_gpiostep's arm).
+    // A count on the same axis replaces the one there, and its deadline is its own.
     int pan = 0, tilt = 0;
     ptz_verb_dirs(v, &pan, &tilt);
     int axes = (pan ? 1 : 0) | (tilt ? 2 : 0);
@@ -990,7 +992,9 @@ static bool move(enum PtzVerb v, int ms, int pct, int steps) {
     long until = now + ms;
     bool joins = steps > 0 && mo_counted && ptz_verb_is_pantilt(mo_verb) &&
                  mo_deadline > now && (mo_axes & ~axes) != 0;
-    if (joins) {
+    if (joins && a->axes_together) {
+        until = mo_deadline > until ? mo_deadline : until;
+    } else if (joins) {
         until = mo_deadline + (ms - MOTION_STEP_SLACK_MS);
     }
     mo_axes = joins ? (mo_axes | axes) : (steps > 0 ? axes : 0);

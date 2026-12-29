@@ -121,6 +121,7 @@ TEST arm_and_control_bytes(void) {
     // A GO adds its bit to what was read, coil bits included.
     ASSERT_EQ(0x88, ms6_ctrl_go(0x08, MS6_PAN));
     ASSERT_EQ(0x44, ms6_ctrl_go(0x04, MS6_TILT));
+    ASSERT_EQ(0x40, ms6_ctrl_go(0x80, MS6_TILT));   // pan's reads as set while it turns
     // A coil write changes the coil bits only, and never sets both.
     ASSERT_EQ(0x88, ms6_ctrl_coil(0x84, MS6_ICR_DAY));
     ASSERT_EQ(0x44, ms6_ctrl_coil(0x48, MS6_ICR_NIGHT));
@@ -133,64 +134,71 @@ TEST arm_and_control_bytes(void) {
 TEST verbs_axes_and_direction_bits(void) {
     Ms6Config c;
     ms6_config_defaults(&c);
-    int axis, dir;
-    ASSERT(ms6_verb_axis(PTZ_LEFT, &axis, &dir));
-    ASSERT_EQ(MS6_PAN, axis);
-    ASSERT_EQ(-1, dir);
-    ASSERT_EQ(1, ms6_dir_bit(&c, axis, dir));
-    ASSERT(ms6_verb_axis(PTZ_RIGHT, &axis, &dir));
-    ASSERT_EQ(0, ms6_dir_bit(&c, axis, dir));
-    ASSERT(ms6_verb_axis(PTZ_UP, &axis, &dir));
-    ASSERT_EQ(MS6_TILT, axis);
-    ASSERT_EQ(1, dir);
-    ASSERT_EQ(1, ms6_dir_bit(&c, axis, dir));
-    ASSERT(ms6_verb_axis(PTZ_DOWN, &axis, &dir));
-    ASSERT_EQ(0, ms6_dir_bit(&c, axis, dir));
-    ASSERT_FALSE(ms6_verb_axis(PTZ_UPLEFT, &axis, &dir));
-    ASSERT_FALSE(ms6_verb_axis(PTZ_STOP, &axis, &dir));
-    ASSERT_FALSE(ms6_verb_axis(PTZ_TELE, &axis, &dir));
-    ASSERT_FALSE(ms6_verb_axis(PTZ_DAY, &axis, &dir));
+    int dir[MS6_AXES];
+    ASSERT(ms6_verb_dirs(PTZ_LEFT, dir));
+    ASSERT(dir[MS6_PAN] == -1 && dir[MS6_TILT] == 0);
+    ASSERT(ms6_verb_dirs(PTZ_DOWNRIGHT, dir));
+    ASSERT(dir[MS6_PAN] == 1 && dir[MS6_TILT] == -1);
+    ASSERT_EQ(1, ms6_dir_bit(&c, MS6_PAN, -1));
+    ASSERT_EQ(0, ms6_dir_bit(&c, MS6_PAN, 1));
+    ASSERT_EQ(1, ms6_dir_bit(&c, MS6_TILT, 1));
+    ASSERT_EQ(0, ms6_dir_bit(&c, MS6_TILT, -1));
+    ASSERT_FALSE(ms6_verb_dirs(PTZ_STOP, dir));
+    ASSERT_FALSE(ms6_verb_dirs(PTZ_TELE, dir));
+    ASSERT_FALSE(ms6_verb_dirs(PTZ_DAY, dir));
     PASS();
+}
+
+static void fast(Ms6Config *c) {
+    ms6_config_defaults(c);
+    c->speed[MS6_PAN] = c->speed[MS6_TILT] = 1600;
+    c->start_speed[MS6_PAN] = c->start_speed[MS6_TILT] = 600;
+    c->ramp_steps = 300;
 }
 
 TEST speed_scales_the_top_rate(void) {
     Ms6Config c;
-    ms6_config_defaults(&c);
-    ASSERT_EQ(600, ms6_speed_hz(&c, MS6_PAN, 0));
-    ASSERT_EQ(600, ms6_speed_hz(&c, MS6_PAN, 63));
-    ASSERT_EQ(304, ms6_speed_hz(&c, MS6_PAN, 32));
+    fast(&c);
+    ASSERT_EQ(1600, ms6_speed_hz(&c, MS6_PAN, 0));
+    ASSERT_EQ(1600, ms6_speed_hz(&c, MS6_PAN, 63));
+    ASSERT_EQ(812, ms6_speed_hz(&c, MS6_PAN, 32));
     ASSERT_EQ(MS6_SPEED_MIN, ms6_speed_hz(&c, MS6_PAN, 1));
     // A step at the slowest rate the ramp gives the move sizes its deadline.
-    ASSERT_EQ(3, ms6_step_ms(&c, MS6_PAN, 0));
-    ASSERT_EQ(4, ms6_step_ms(&c, MS6_PAN, 32));
+    ASSERT_EQ(2, ms6_step_ms(&c, MS6_PAN, 0));
+    ASSERT_EQ(4, ms6_step_ms(&c, MS6_PAN, 12));
     PASS();
 }
 
-// A move starts at start_speed, climbs over ramp_steps, and a counted one
-// comes back down before its end. No segment is so short that it could end
-// before the first look at the chip.
+// A counted move as the stepping thread plans it: from the start rate to the
+// top one over ramp_steps, back down before its end, every step accounted for
+// and no change of rate from one segment to the next faster than the ramp.
 TEST the_ramp(void) {
     Ms6Config c;
-    ms6_config_defaults(&c);
-    Ms6Segment s = ms6_plan(&c, MS6_TILT, 600, 0, -1);
-    ASSERT_EQ(350, s.hz);
-    ASSERT_EQ(87, s.count);
-    s = ms6_plan(&c, MS6_TILT, 600, 300, -1);
-    ASSERT_EQ(475, s.hz);
-    s = ms6_plan(&c, MS6_TILT, 600, 600, -1);
-    ASSERT_EQ(600, s.hz);
-    ASSERT_EQ(150, s.count);
-    s = ms6_plan(&c, MS6_TILT, 600, 5000, 100);   // near the end of a count
-    ASSERT(s.hz < 400);
-    ASSERT(s.count <= 100);
-    s = ms6_plan(&c, MS6_TILT, 600, 5000, 2);
-    ASSERT_EQ(2, s.count);
-    ASSERT(ms6_run_us(s.count, s.hz) >= MS6_SEEN_MS * 1000);
-    s = ms6_plan(&c, MS6_TILT, 300, 0, -1);   // under the start rate: no ramp at all
-    ASSERT_EQ(300, s.hz);
+    fast(&c);
+    static const int moves[] = {2, 17, 50, 299, 500, 5000};
+    for (size_t k = 0; k < sizeof moves / sizeof moves[0]; k++) {
+        int left = moves[k], hz = 0, prev = 600, top = 0;
+        while (left > 0) {
+            Ms6Segment s = ms6_plan(&c, MS6_TILT, 1600, hz, left);
+            ASSERT(s.count > 0 && s.count <= left);
+            ASSERT(ms6_run_us(s.count, s.hz) >= MS6_SEEN_MS * 1000);
+            int at = s.hz < 600 ? 600 : s.hz;   // a few steps alone run slower
+            ASSERT(at - prev < 175 && prev - at < 175);
+            left -= s.count;
+            ASSERT(ms6_brake_steps(&c, MS6_TILT, s.end_hz) <= left + MS6_BRAKE_SPARE);
+            prev = at;
+            top = s.hz > top ? s.hz : top;
+            hz = s.end_hz;
+        }
+        ASSERT(prev < 700);
+        ASSERT(moves[k] < 5000 ? top < 1600 : top == 1600);
+    }
+    ASSERT_EQ(300, ms6_brake_steps(&c, MS6_PAN, 1600));
+    ASSERT_EQ(0, ms6_brake_steps(&c, MS6_PAN, 600));
+    ASSERT_EQ(300, ms6_plan(&c, MS6_TILT, 300, 0, -1).hz);   // under the start rate: no ramp
     ASSERT_EQ(0, ms6_plan(&c, MS6_TILT, 600, 0, 0).count);
     c.ramp_steps = 0;
-    ASSERT_EQ(600, ms6_plan(&c, MS6_TILT, 600, 0, -1).hz);
+    ASSERT_EQ(1600, ms6_plan(&c, MS6_TILT, 1600, 0, -1).hz);
     PASS();
 }
 
@@ -245,7 +253,7 @@ TEST the_board_settings(void) {
     ASSERT_EQ(1, c.up_bit);
     ASSERT_EQ(600, c.speed[MS6_PAN]);
     ASSERT_EQ(350, c.start_speed[MS6_TILT]);
-    ASSERT_EQ(600, c.ramp_steps);
+    ASSERT_EQ(60, c.ramp_steps);
     ASSERT_EQ(0, c.calibrate_speed[MS6_PAN]);
     ASSERT_EQ(-1, c.calibrate_over);
     ASSERT_FALSE(c.calibrate);
@@ -336,6 +344,7 @@ TEST what_the_status_says(void) {
     ASSERT_EQ(MS6_HEALTHY, ms6_probe(0x80, 0x80));
     ASSERT_EQ(MS6_HEALTHY, ms6_probe(0x00, 0x00));
     ASSERT_EQ(MS6_SILENT, ms6_probe(-1, 0x80));
+    ASSERT_EQ(MS6_HOT, ms6_probe(0x80, 0xA0));
     ASSERT(ms6_status_running(0x90));
     ASSERT_FALSE(ms6_status_running(0x80));
     ASSERT(strstr(ms6_health_text(MS6_DORMANT), "no 15 MHz reference clock") != NULL);
@@ -352,8 +361,8 @@ TEST the_filter_follows_night_mode(void) {
 }
 
 // The bound of a calibration covers the seek into the stop at the calibration
-// rate and the whole travel back at the top rate, ramps included, each segment
-// given all the time the stepping thread waits for it before it gives up.
+// rate and the whole travel back at the top rate, ramps included, each given
+// all the time the stepping thread waits for it before it gives up.
 TEST the_bound_of_a_calibration(void) {
     Ms6Config c;
     ms6_config_defaults(&c);
@@ -366,10 +375,9 @@ TEST the_bound_of_a_calibration(void) {
     ASSERT(pan > MS6_STUCK_TIMES * (in + back) + 2 * MS6_STUCK_MS);
     long tilt = ms6_calibrate_ms(&c, MS6_TILT);
     ASSERT(tilt > MS6_STUCK_TIMES * (long)(ms6_run_us(ms6_calibrate_steps(1240), 400) / 1000));
-    Ms6Segment s = {150, 600};
-    ASSERT_EQ(2 * MS6_STUCK_MS * 1000LL + MS6_STUCK_TIMES * ms6_run_us(150, 600) +
-                  MS6_SEGMENT_SLACK_MS * 1000LL,
-              ms6_segment_max_us(s));
+    ASSERT_EQ(2 * MS6_STUCK_MS * 1000LL + MS6_STUCK_TIMES * 199680 +
+                  MS6_MOVE_SLACK_MS * 1000LL,
+              ms6_move_max_us(199680));
     PASS();
 }
 
@@ -390,7 +398,11 @@ SUITE(ms32006_calc_suite) {
 
 // ---- the backend on the model ---------------------------------------------
 
-#define TRAVEL "headPanTravel=7360\nheadTiltTravel=1240\n"
+// Behind the short ramp of a fast head: the queue has the least time there.
+#define FAST \
+    "headPanSpeed=1600\nheadTiltSpeed=1600\nheadPanStartSpeed=600\nheadTiltStartSpeed=600\n" \
+    "headRampSteps=300\nheadPanCalibrateSpeed=1600\nheadTiltCalibrateSpeed=1600\n"
+#define TRAVEL "headPanTravel=7360\nheadTiltTravel=1240\n" FAST
 
 static void write_file(const char *path, const char *text) {
     if (!text) {
@@ -529,6 +541,7 @@ static bool open_idle(void) {
 
 static void do_stop(void) { ACT.emit(PTZ_STOP, 0); }
 static void do_night(void) { ACT.emit(PTZ_NIGHT, 0); }
+static void heat(void) { fake_heat(true); }
 
 // The writes from `from` on must be exactly `want` (pairs of register, value).
 static int writes_match(int from, const unsigned char (*want)[2], int n) {
@@ -575,7 +588,7 @@ static int arm_clears(int axis, int from) {
 }
 
 TEST open_issues_the_vendor_start_up(void) {
-    setup(TRAVEL, NULL);
+    setup(TRAVEL "headPanSpeed=600\nheadTiltSpeed=600\n", NULL);
     ASSERT(open_idle());
     ASSERT_STR_EQ("/dev/i2c-2", fake_device());
     ASSERT_EQ(0x10, fake_address());
@@ -583,12 +596,12 @@ TEST open_issues_the_vendor_start_up(void) {
     static const unsigned char want[][2] = {
         {0x00, 0x00}, {0x00, 0x01}, {0x00, 0x81}, {0x01, 0xC3}, {0x02, 0x80},
         {0x02, 0x80}, {0x05, 0xC3}, {0x06, 0x80}, {0x06, 0x80}, {0x00, 0x81},
-        {0x04, 0x00}, {0x09, 0x80}, {0x08, 0x00}, {0x09, 0x40},
+        {0x03, 0x00}, {0x04, 0x00}, {0x09, 0x80}, {0x07, 0x00}, {0x08, 0x00}, {0x09, 0x40},
     };
-    ASSERT_EQ(-1, writes_match(0, want, 14));
+    ASSERT_EQ(-1, writes_match(0, want, 16));
     ASSERT(fake_write_at(2).us - fake_write_at(1).us >= MS6_RESET_MS * 1000);
     // Nothing else: no calibration unless the board asks, so no move at open.
-    ASSERT_EQ(14, fake_writes());
+    ASSERT_EQ(16, fake_writes());
     ASSERT_EQ(0, fake_runs());
     bool pk, tk;
     double p, t;
@@ -616,27 +629,29 @@ TEST open_switches_the_motors_off(void) {
     PASS();
 }
 
-// 120 steps left at 600 with no ramp: the zero-count move first, then the
-// count, in the order and with the bytes of the stock firmware's trace, and
-// at its end the motor switched off.
+// 48 steps left at 600 with no ramp: the zero-count move first, then two
+// segments of 24 in the order and with the bytes of the stock firmware's
+// trace, the second queued while the first runs. At the end the count is
+// cleared and the motor switched off.
 TEST a_move_writes_the_vendor_sequence(void) {
-    setup(TRAVEL "headRampSteps=0\n", "3680 620\n");
+    setup(TRAVEL "headPanSpeed=600\nheadRampSteps=0\n", "3680 620\n");
     fake_place(3680, 620);
     ASSERT(open_idle());
     fake_forget();
-    ASSERT(ACT.move_steps(PTZ_LEFT, 120, 0));
+    ASSERT(ACT.move_steps(PTZ_LEFT, 48, 0));
     wait_idle();
     static const unsigned char want[][2] = {
-        {0x03, 0x00}, {0x04, 0xC0}, {0x00, 0x81}, {0x09, 0x80}, {0x01, 0xC3},
-        {0x02, 0x80}, {0x03, 0x78}, {0x04, 0xC0}, {0x00, 0x81}, {0x09, 0x80},
-        {0x04, 0x00}, {0x09, 0x80},
+        {0x03, 0x00}, {0x04, 0xC0}, {0x00, 0x81}, {0x09, 0x80},
+        {0x01, 0xC3}, {0x02, 0x80}, {0x03, 0x18}, {0x04, 0xC0}, {0x00, 0x81}, {0x09, 0x80},
+        {0x01, 0xC3}, {0x02, 0x80}, {0x03, 0x18}, {0x04, 0xC0}, {0x00, 0x81}, {0x09, 0x80},
+        {0x03, 0x00}, {0x04, 0x00}, {0x09, 0x80},
     };
-    ASSERT_EQ(-1, writes_match(0, want, 12));
-    ASSERT_EQ(12, fake_writes());
+    ASSERT_EQ(-1, writes_match(0, want, 19));
+    ASSERT_EQ(19, fake_writes());
     ASSERT(released(MS6_PAN));
-    ASSERT_EQ(1, fake_runs());
-    ASSERT_EQ(3560, fake_head(MS6_PAN));
-    ASSERT(wait_pos(3560, 620));
+    ASSERT_EQ(2, fake_runs());
+    ASSERT_EQ(3632, fake_head(MS6_PAN));
+    ASSERT(wait_pos(3632, 620));
     // The start was told from where the chip was seen running, then the stop.
     ASSERT_EQ(2, reports());
     ASSERT_EQ(1, rep[0].moving);
@@ -653,7 +668,7 @@ TEST go_keeps_the_coil_bits(void) {
     ASSERT(open_idle());
     fake_poke(MS6_REG_CTRL, MS6_ICR_NIGHT);
     fake_forget();
-    ASSERT(ACT.move_steps(PTZ_UP, 60, 0));
+    ASSERT(ACT.move_steps(PTZ_UP, 60, 0));   // one segment at 1600
     wait_idle();
     int gos = 0;
     for (int i = 0; i < fake_writes(); i++) {
@@ -671,41 +686,37 @@ TEST go_keeps_the_coil_bits(void) {
     PASS();
 }
 
-// Tilt up from rest starts slow and climbs. The model's motor stalls from rest
-// above 400 and on a jump of more than 150 steps per second; it never does.
+// Tilt up from rest starts slow, climbs, and slows before the end, one
+// segment on the heels of the other. The model's motor stalls from rest above
+// 700 and on a jump of more than 175 steps per second; it never does.
 TEST tilt_up_ramps_from_a_slow_start(void) {
-    setup("headPanTravel=7360\nheadTiltTravel=3000\n", "3680 0\n");
+    setup("headPanTravel=7360\nheadTiltTravel=3000\n" FAST, "3680 0\n");
     fake_place(3680, 0);
-    fake_stall_above(MS6_TILT, 400);
+    fake_stall_above(MS6_TILT, 700);
     ASSERT(open_idle());
     fake_forget();
     ASSERT(ACT.move_steps(PTZ_UP, 2000, 0));
     wait_idle();
-    ASSERT(fake_runs() > 4);
-    int top = 0, prev = 0;
+    int top = 0;
     for (int i = 0; i < fake_runs(); i++) {
         FakeRun r = fake_run_at(i);
-        int hz = fake_run_hz(r);
         ASSERT_EQ(MS6_TILT, r.axis);
         ASSERT_EQ(1, r.dir_bit);
         ASSERT_FALSE(r.stalled);
-        if (i == 0) {
-            ASSERT(hz <= 360);
-        } else {
-            ASSERT(hz - prev <= 150);
-        }
-        prev = hz;
-        top = hz > top ? hz : top;
+        ASSERT(i == 0 || r.start_us == fake_run_at(i - 1).end_us);
+        top = fake_run_hz(r) > top ? fake_run_hz(r) : top;
     }
-    ASSERT(top >= 590);
-    ASSERT(fake_run_hz(fake_run_at(fake_runs() - 1)) < 450);   // and slows before the end
+    ASSERT(top >= 1600);
+    ASSERT(fake_run_hz(fake_run_at(fake_runs() - 1)) < 700);
     ASSERT_EQ(2000, fake_head(MS6_TILT));
+    ASSERT_FALSE(fake_go_while_full());
+    ASSERT_FALSE(logged("ran out of steps"));
     PASS();
 }
 
-// A stop lands at the end of the segment in progress, and the position is
-// what the head really did.
-TEST a_stop_lands_within_a_segment(void) {
+// A stop at full speed brakes the head down the ramp, and the position is what
+// the head really did.
+TEST a_stop_brakes(void) {
     setup(TRAVEL, "3680 620\n");
     fake_place(3680, 620);
     ASSERT(open_idle());
@@ -714,30 +725,191 @@ TEST a_stop_lands_within_a_segment(void) {
     fake_at_ms(t0 + 1000, do_stop);
     ASSERT(ACT.emit(PTZ_RIGHT, 0));
     wait_idle();
-    ASSERT(fake_runs() > 2);
     FakeRun last = fake_run_at(fake_runs() - 1);
-    ASSERT(last.start_us < (t0 + 1000 + 5) * 1000);   // its writes may straddle the stop
-    ASSERT(last.end_us <= (t0 + 1000 + MS6_SEGMENT_MS + 20) * 1000);
-    int moved = fake_head(MS6_PAN) - 3680;
-    ASSERT(moved > 300);
+    ASSERT(fake_run_hz(last) < 700);
+    // Two segments may be on the chip, and 300 steps at 1100 on average follow.
+    ASSERT(last.end_us <= (t0 + 1000 + 2 * MS6_SEGMENT_MS + 300) * 1000);
+    ASSERT(fake_head(MS6_PAN) > 3680 + 1000);
     ASSERT(wait_pos(fake_head(MS6_PAN), ANY));
     ASSERT_EQ(0, rep[reports() - 1].moving);
     PASS();
 }
 
-// Speed 32 of 63 runs the motor at about half the top rate, and below the
-// ramp's start rate there is no ramp.
+// A counted move asked for while the head turns is counted from the position
+// it reports then, whether it is too short to brake in or the other way.
+static double pos_at_ask;
+static long long asked_ms;
+static enum PtzVerb ask_verb;
+static int ask_speed;
+static long turn_at_ask;
+static void ask_for_40(void) {
+    double t;
+    bool pk, tk;
+    ACT.position(&pos_at_ask, &t, &pk, &tk);
+    asked_ms = fake_now_ms();
+    turn_at_ask = ACT.turn_ms(ask_verb);
+    ACT.move_steps(ask_verb, 40, ask_speed);
+}
+
+// With no rates set, a stop is over soon enough to aim by hand.
+TEST a_stop_is_short_by_default(void) {
+    setup("headPanTravel=7360\nheadTiltTravel=1240\n", "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    long long t0 = fake_now_ms();
+    fake_at_ms(t0 + 3000, do_stop);
+    ASSERT(ACT.emit(PTZ_RIGHT, 0));
+    wait_idle();
+    ASSERT(fake_run_at(fake_runs() - 1).end_us <= (t0 + 3000 + 250) * 1000);
+    PASS();
+}
+
+TEST a_count_while_turning_starts_from_the_position(void) {
+    // The last two brake for longer than the 40 steps take.
+    for (int i = 0; i < 6; i++) {
+        setup(i < 4 ? TRAVEL : "headPanTravel=7360\nheadTiltTravel=1240\n" "headRampSteps=600\n", "3680 620\n");
+        fake_place(3680, 620);
+        ASSERT(open_idle());
+        ASSERT_EQ(0, ACT.turn_ms(PTZ_RIGHT));
+        ask_speed = i < 2 || i > 3 ? 0 : 6;
+        ask_verb = i % 2 ? PTZ_LEFT : PTZ_RIGHT;
+        fake_at_ms(fake_now_ms() + 1000, ask_for_40);
+        ASSERT(ACT.emit(PTZ_RIGHT, 0));
+        wait_idle();
+        int from = (int)((pos_at_ask + 1.0) * 7360 / 2 + 0.5);
+        ASSERT(from > (i < 4 ? 4680 : 4000));
+        // Inside motion.c's deadline for 40 steps, at the slowest rate as well.
+        long due = 40 * ACT.step_ms(ask_verb, ask_speed) * 3 / 2 + 1000 + turn_at_ask;
+        ASSERT(fake_run_at(fake_runs() - 1).end_us / 1000 - asked_ms < due);
+        ASSERT_EQ(from + (i % 2 ? -40 : 40), fake_head(MS6_PAN));
+        ASSERT(wait_pos(fake_head(MS6_PAN), 620));
+    }
+    PASS();
+}
+
+static void stall_200(void) { fake_advance_ms(200); }
+
+// A motor stopped from speed may have lost steps. The head finds its stops again
+// where it may do that by itself, and otherwise waits for an operator.
+TEST a_late_thread_costs_the_position(void) {
+    for (int i = 0; i < 2; i++) {
+        setup(i ? TRAVEL "headCalibrate=true\n" : TRAVEL, "3680 620\n");
+        fake_place(3680, 620);
+        fake_stops(7360, 1240);
+        ASSERT(open_idle());
+        fake_at_ms(fake_now_ms() + 700, stall_200);
+        ASSERT(ACT.move_steps(PTZ_RIGHT, 1500, 0));
+        wait_idle();
+        ASSERT(logged("ran out of steps"));
+        ASSERT_EQ(i == 1, logged("calibrated, at"));
+        ASSERT_EQ(i == 1, ACT.admits(PTZ_RIGHT));
+        ASSERT(ACT.admits(PTZ_UP));
+        ASSERT_EQ(5180, fake_head(MS6_PAN));
+        ASSERT(wait_pos(i ? 5180 : -1, 620));
+    }
+    PASS();
+}
+
+// The same with a held move on a head that does not calibrate by itself. The
+// move has no count of its own, so the position it started from keeps it off
+// the stop until it is stopped, and is withdrawn then. The model has no stops
+// here, so a move that ran past the travel shows.
+TEST a_late_thread_keeps_the_limit_of_a_held_move(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    long long t0 = fake_now_ms();
+    fake_at_ms(t0 + 700, stall_200);
+    fake_at_ms(t0 + 6000, do_stop);
+    ASSERT(ACT.emit(PTZ_RIGHT, 0));
+    wait_idle();
+    ASSERT(logged("ran out of steps"));
+    ASSERT(logged("stays still after this move"));
+    ASSERT_EQ(7360, fake_head(MS6_PAN));
+    ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
+    ASSERT(wait_pos(-1, 620));
+    double p, t;
+    bool pk, tk;
+    ACT.position(&p, &t, &pk, &tk);
+    ASSERT_FALSE(pk);
+    PASS();
+}
+
+// The chip gets too hot in the middle of a move: the head has not gone where
+// the count says, so the axis is refused until the chip has cooled down and
+// the head was calibrated.
+TEST too_hot_ends_the_move_and_the_position(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    fake_stops(7360, 1240);
+    ASSERT(open_idle());
+    fake_at_ms(fake_now_ms() + 500, heat);
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 2000, 0));
+    wait_idle();
+    ASSERT(logged("over temperature"));
+    ASSERT(released(MS6_PAN));
+    double p, t;
+    bool pk, tk;
+    ACT.position(&p, &t, &pk, &tk);
+    ASSERT_FALSE(pk);
+    ASSERT(tk);
+    fake_advance_ms(20000);
+    ASSERT_FALSE(ACT.calibrate());   // looks at the chip again: still hot
+    wait_idle();
+    ASSERT_FALSE(ACT.admits(PTZ_UP));
+    fake_heat(false);
+    fake_advance_ms(20000);
+    ASSERT_FALSE(ACT.calibrate());
+    wait_idle();
+    ASSERT(ACT.admits(PTZ_UP));
+    ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
+    ASSERT(ACT.calibrate());
+    wait_idle();
+    ASSERT_EQ(3680, fake_head(MS6_PAN));
+    ASSERT(ACT.admits(PTZ_RIGHT));
+    PASS();
+}
+
+// The stepping thread comes 45 ms late at some point of a move, whichever:
+// the motor stops from speed, and it is not started again at speed. One
+// transfer, the GO itself, is all that can still come too late.
+static void stall_45(void) { fake_advance_ms(45); }
+
+TEST a_late_thread_restarts_from_the_ramp(void) {
+    int stalled = 0;
+    for (int at = 0; at < 1500; at += 5) {
+        setup(TRAVEL, "3680 620\n");
+        fake_place(3680, 620);
+        fake_stall_above(MS6_PAN, 700);
+        ASSERT(open_idle());
+        fake_at_ms(fake_now_ms() + at, stall_45);
+        ASSERT(ACT.move_steps(PTZ_RIGHT, 1500, 0));
+        wait_idle();
+        ASSERT_FALSE(logged("no 15 MHz"));
+        bool s = false;
+        for (int i = 0; i < fake_runs(); i++) {
+            s = s || fake_run_at(i).stalled;
+        }
+        stalled += s;
+        ASSERT(s || fake_head(MS6_PAN) == 5180);
+    }
+    ASSERT(stalled <= 6);
+    PASS();
+}
+
+// Speed 20 of 63 runs the motor at about a third of the top rate, and below
+// the ramp's start rate there is no ramp.
 TEST speed_scales_the_step_rate(void) {
     setup(TRAVEL, "3680 620\n");
     fake_place(3680, 620);
     ASSERT(open_idle());
     fake_forget();
     fake_at_ms(fake_now_ms() + 800, do_stop);
-    ASSERT(ACT.emit(PTZ_RIGHT, 32));
+    ASSERT(ACT.emit(PTZ_RIGHT, 20));
     wait_idle();
     ASSERT(fake_runs() >= 3);
     for (int i = 0; i < fake_runs(); i++) {
-        ASSERT_EQ(ms6_period(304), fake_run_at(i).period);
+        ASSERT_EQ(ms6_period(507), fake_run_at(i).period);
     }
     PASS();
 }
@@ -750,27 +922,101 @@ TEST a_counted_move_is_exact_and_inside_its_deadline(void) {
     ASSERT(open_idle());
     fake_forget();
     long per = ACT.step_ms(PTZ_RIGHT, 0);
-    ASSERT_EQ(3, per);
+    ASSERT_EQ(2, per);
     long long t0 = fake_now_us();
     ASSERT(ACT.move_steps(PTZ_RIGHT, 1000, 0));
     wait_idle();
     ASSERT_EQ(4680, fake_head(MS6_PAN));
     long long took_ms = (fake_run_at(fake_runs() - 1).end_us - t0) / 1000;
     ASSERT(took_ms < 1000 * per * 3 / 2 + 1000);
-    ASSERT(took_ms > 1000 * 1000 / 600);
+    ASSERT(took_ms > 1000 * 1000 / 1600);
     PASS();
 }
 
-// A count on the other axis while one runs joins it: they run in turn.
-TEST counts_on_both_axes_run_in_turn(void) {
+// The model time from the first step of the runs logged to the last.
+static long long runs_ms(void) {
+    long long from = LLONG_MAX, to = 0;
+    for (int i = 0; i < fake_runs(); i++) {
+        FakeRun r = fake_run_at(i);
+        from = r.start_us < from ? r.start_us : from;
+        to = r.end_us > to ? r.end_us : to;
+    }
+    return (to - from) / 1000;
+}
+
+// A count on the other axis joins the one that runs, whether it comes at once
+// or later. The move is over when both are, and only then reported still.
+static void up_200(void) { ACT.move_steps(PTZ_UP, 200, 0); }
+
+TEST counts_on_both_axes_run_together(void) {
+    for (int late = 0; late < 2; late++) {
+        setup(TRAVEL, "3680 620\n");
+        fake_place(3680, 620);
+        ASSERT(open_idle());
+        fake_forget();
+        if (late) {
+            fake_at_ms(fake_now_ms() + 300, up_200);
+        }
+        ASSERT(ACT.move_steps(PTZ_RIGHT, 1000, 0));
+        if (!late) {
+            up_200();
+        }
+        wait_idle();
+        ASSERT_EQ(4680, fake_head(MS6_PAN));
+        ASSERT_EQ(820, fake_head(MS6_TILT));
+        ASSERT(runs_ms() < 850);   // pan alone takes 800 ms
+        ASSERT(released(MS6_PAN) && released(MS6_TILT));
+        ASSERT_EQ(2, reports());
+        ASSERT(rep[1].moving == 0 && rep[1].axis == -1);
+        ASSERT_FALSE(fake_go_while_full());
+        ASSERT(wait_pos(4680, 820));
+    }
+    PASS();
+}
+
+static volatile int limit_holding[MS6_AXES];
+static void look_at_limit(void) {
+    limit_holding[MS6_PAN] = fake_holding(MS6_PAN);
+    limit_holding[MS6_TILT] = fake_holding(MS6_TILT);
+}
+
+// A diagonal turns both axes, by the same count or until stopped. One that
+// meets its limit is switched off while the other goes on.
+TEST diagonals(void) {
     setup(TRAVEL, "3680 620\n");
     fake_place(3680, 620);
     ASSERT(open_idle());
-    ASSERT(ACT.move_steps(PTZ_RIGHT, 300, 0));
-    ASSERT(ACT.move_steps(PTZ_DOWN, 200, 0));
+    ASSERT(ACT.move_steps(PTZ_DOWNLEFT, 300, 0));
     wait_idle();
-    ASSERT_EQ(3980, fake_head(MS6_PAN));
-    ASSERT_EQ(420, fake_head(MS6_TILT));
+    ASSERT_EQ(3380, fake_head(MS6_PAN));
+    ASSERT_EQ(320, fake_head(MS6_TILT));
+    fake_at_ms(fake_now_ms() + 1400, look_at_limit);
+    fake_at_ms(fake_now_ms() + 1500, do_stop);
+    ASSERT(ACT.emit(PTZ_UPRIGHT, 0));
+    wait_idle();
+    ASSERT_EQ(1240, fake_head(MS6_TILT));
+    ASSERT(limit_holding[MS6_PAN]);
+    ASSERT_FALSE(limit_holding[MS6_TILT]);
+    ASSERT(fake_head(MS6_PAN) > 3380 + 2000);
+    ASSERT(wait_pos(fake_head(MS6_PAN), 1240));
+    ASSERT(released(MS6_PAN) && released(MS6_TILT));
+    PASS();
+}
+
+// One axis fails while both turn: the other stops from speed, so neither
+// position is kept.
+TEST a_fault_on_one_axis_withdraws_both(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_at_ms(fake_now_ms() + 300, heat);
+    ASSERT(ACT.move_steps(PTZ_UPLEFT, 600, 0));
+    wait_idle();
+    double p, t;
+    bool pk, tk;
+    ACT.position(&p, &t, &pk, &tk);
+    ASSERT_FALSE(pk || tk);
+    ASSERT(released(MS6_PAN) && released(MS6_TILT));
     PASS();
 }
 
@@ -801,7 +1047,7 @@ TEST moves_are_clamped_at_the_stops(void) {
 // No travel, or nothing saved and no calibration: the head moves where it is told
 // and the position is not claimed.
 TEST no_position_without_a_reference(void) {
-    setup(NULL, "3680 620\n");
+    setup(FAST, "3680 620\n");
     ASSERT(open_idle());
     double p, t;
     bool pk, tk;
@@ -918,18 +1164,17 @@ TEST presets_set_go_and_clear(void) {
     PASS();
 }
 
-// A go-to that arrives while a segment is on the chip counts from where that
-// segment leaves the head.
+// A go-to that arrives while the head turns counts from where it comes to rest.
 static void go_to_2(void) { ACT.preset(PTZ_PRESET_GO, 2); }
 
-TEST a_go_to_during_a_segment_lands_on_the_preset(void) {
+TEST a_go_to_during_a_move_lands_on_the_preset(void) {
     setup(TRAVEL, "3680 620\n");
     fake_place(3680, 620);
     fake_stops(7360, 1240);
     ASSERT(open_idle());
     ASSERT(ACT.preset(PTZ_PRESET_SET, 2));
     for (int i = 0; i < 2; i++) {
-        fake_at_ms(fake_now_ms() + 1100, go_to_2);
+        fake_at_ms(fake_now_ms() + 300, go_to_2);
         ACT.emit(i ? PTZ_UP : PTZ_RIGHT, 0);
         wait_idle();
         ASSERT_EQ(3680, fake_head(MS6_PAN));
@@ -1019,7 +1264,7 @@ TEST a_stop_during_a_recalibration_lets_it_finish(void) {
     fake_place(3680, 620);
     fake_stops(7360, 1240);
     ASSERT(open_idle());
-    fake_at_ms(fake_now_ms() + 12000, do_stop);   // mid-seek
+    fake_at_ms(fake_now_ms() + 9000, do_stop);   // mid-seek
     ASSERT(ACT.move_steps(PTZ_RIGHT, 2100, 0));
     wait_idle();
     ASSERT(logged("calibrating pan"));
@@ -1061,7 +1306,7 @@ TEST day_and_night_during_a_calibration_are_kept(void) {
     fake_place(3680, 620);
     fake_stops(7360, 1240);
     ASSERT(open_idle());
-    fake_at_ms(fake_now_ms() + 12000, do_night);   // mid-seek
+    fake_at_ms(fake_now_ms() + 9000, do_night);   // mid-seek
     ASSERT(ACT.move_steps(PTZ_RIGHT, 2100, 0));
     wait_idle();
     ASSERT(logged("calibrated, at"));
@@ -1089,7 +1334,7 @@ TEST a_failed_set_keeps_the_old_preset(void) {
 
 // With no travel there is no position to store, and no presets are offered.
 TEST no_presets_without_a_travel(void) {
-    setup(NULL, NULL);
+    setup(FAST, NULL);
     ASSERT(open_idle());
     ASSERT_FALSE(ACT.has_presets());
     ASSERT_FALSE(ACT.preset(PTZ_PRESET_SET, 1));
@@ -1119,8 +1364,7 @@ TEST day_and_night_pulse_the_coil(void) {
     PASS();
 }
 
-// A filter verb during a held move pulses the coil between two segments, with
-// no step taken while a coil bit is set, and the move goes on after it.
+// A filter verb during a held move brakes it and pulses the coil, with no step taken while a coil bit is set, and the move goes on after it.
 TEST a_pulse_waits_for_the_motor(void) {
     setup(TRAVEL, "3680 620\n");
     fake_place(3680, 620);
@@ -1136,7 +1380,7 @@ TEST a_pulse_waits_for_the_motor(void) {
     ASSERT(n.off_us > n.on_us);
     ASSERT(fake_run_at(fake_runs() - 1).start_us >= n.off_us);
     ASSERT_FALSE(fake_coil_while_running());
-    ASSERT_FALSE(fake_go_while_running());
+    ASSERT_FALSE(fake_go_while_full());
     PASS();
 }
 
@@ -1245,8 +1489,65 @@ TEST a_bus_failure_withdraws_the_position(void) {
     PASS();
 }
 
-// close() during a held move: the thread finishes its segment, the motor is
-// idle, the coil at rest, the stop reported, the position saved, the device
+// The clock stops during a move: the chip reads idle at once, and the steps it
+// held are counted though they did not run. The move ends as a missing clock,
+// and the position is withdrawn.
+static void clock_off(void) { fake_clock(false); }
+TEST a_clock_lost_during_a_move_withdraws_the_position(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_at_ms(fake_now_ms() + 400, clock_off);
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 2000, 0));
+    wait_idle();
+    ASSERT(logged("The SoC provides that clock"));
+    double p, t;
+    bool pk, tk;
+    ACT.position(&p, &t, &pk, &tk);
+    ASSERT_FALSE(pk);
+    ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
+    PASS();
+}
+
+// The bus fails while both motors turn, and comes back a minute later with no
+// verb asked meanwhile: both motors are switched off then.
+static void bus_down(void) { fake_fail_after(0); }
+static void bus_up(void) { fake_fail_after(-1); }
+TEST motors_left_on_by_a_bus_failure_go_off_when_it_answers(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    long long t0 = fake_now_ms();
+    fake_at_ms(t0 + 400, bus_down);
+    fake_at_ms(t0 + 60000, bus_up);
+    ASSERT(ACT.emit(PTZ_UPRIGHT, 0));
+    wait_idle();
+    ASSERT(logged("answers again"));
+    ASSERT_FALSE(fake_holding(MS6_PAN));
+    ASSERT_FALSE(fake_holding(MS6_TILT));
+    PASS();
+}
+
+// The chip runs hot and the bus fails just after: the switch-off fails with
+// the health already set, and is tried again 10 s apart until the stepping
+// thread gives up and waits.
+static void heat_then_bus(void) {
+    fake_heat(true);
+    fake_at_ms(fake_now_ms() + 30, bus_down);
+}
+TEST a_failed_switch_off_while_hot_is_spaced_out(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_at_ms(fake_now_ms() + 500, heat_then_bus);
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 2000, 0));
+    wait_idle();
+    ASSERT(t_waiting);
+    ASSERT(logged("over temperature"));
+    PASS();
+}
+
+// close() during a held move: the thread brakes, the motor is idle, the coil at rest, the stop reported, the position saved, the device
 // closed.
 TEST close_while_moving(void) {
     setup(TRAVEL, "3680 620\n");
@@ -1319,7 +1620,7 @@ TEST a_stopped_count_switches_its_motor_off(void) {
     fake_place(3680, 620);
     ASSERT(open_idle());
     fake_forget();
-    fake_at_ms(fake_now_ms() + 700, do_stop);
+    fake_at_ms(fake_now_ms() + 200, do_stop);
     ASSERT(ACT.move_steps(PTZ_UP, 500, 0));
     wait_idle();
     ASSERT(fake_head(MS6_TILT) > 620 && fake_head(MS6_TILT) < 1120);
@@ -1327,8 +1628,7 @@ TEST a_stopped_count_switches_its_motor_off(void) {
     PASS();
 }
 
-// A go-to moves one axis and then the other. The first is switched off when
-// its part is done, and the second when the head arrives.
+// A go-to moves both axes at once. Each is switched off when its part is done.
 TEST a_go_to_switches_each_motor_off(void) {
     setup(TRAVEL, "3680 620\n");
     fake_place(3680, 620);
@@ -1348,21 +1648,13 @@ TEST a_go_to_switches_each_motor_off(void) {
     ASSERT_EQ(1, arm_clears(MS6_TILT, 0));
     ASSERT(released(MS6_PAN));
     ASSERT(released(MS6_TILT));
-    int on[MS6_AXES] = {-1, -1}, off[MS6_AXES] = {-1, -1};
-    for (int i = 0; i < fake_writes(); i++) {
+    // Tilt has less far to go, and does not stand energised until pan is there.
+    int tilt_off = -1, last = fake_writes() - 1;
+    for (int i = 0; i <= last; i++) {
         FakeWrite w = fake_write_at(i);
-        for (int a = 0; a < MS6_AXES; a++) {
-            if (w.reg == MS6_REG_ARM(a) && w.val != 0 && on[a] < 0) {
-                on[a] = i;
-            }
-            if (w.reg == MS6_REG_ARM(a) && w.val == 0 && off[a] < 0) {
-                off[a] = i;
-            }
-        }
+        tilt_off = w.reg == MS6_REG_ARM(MS6_TILT) && w.val == 0 ? i : tilt_off;
     }
-    int first = on[MS6_PAN] < on[MS6_TILT] ? MS6_PAN : MS6_TILT;
-    ASSERT(on[first] >= 0 && off[first] > on[first]);
-    ASSERT(on[!first] > off[first]);
+    ASSERT(fake_write_at(last).us - fake_write_at(tilt_off).us > 200 * 1000);
     PASS();
 }
 
@@ -1419,7 +1711,7 @@ TEST a_stuck_chip_is_left_alone(void) {
     setup(TRAVEL, "3680 620\n");
     fake_place(3680, 620);
     ASSERT(open_idle());
-    fake_stick(true);
+    fake_stick(MS6_PAN);
     fake_forget();
     ASSERT(ACT.move_steps(PTZ_RIGHT, 500, 0));
     wait_idle();
@@ -1430,24 +1722,84 @@ TEST a_stuck_chip_is_left_alone(void) {
     PASS();
 }
 
+static void stick_pan(void) { fake_stick(MS6_PAN); }
+
+// However long the pan ran before, a chip that hangs is noticed within seconds.
+TEST a_chip_stuck_late_is_noticed_soon(void) {
+    setup("headPanTravel=7360\nheadTiltTravel=1240\n", "100 620\n");
+    fake_place(100, 620);
+    ASSERT(open_idle());
+    long long t0 = fake_now_ms();
+    fake_at_ms(t0 + 8000, stick_pan);
+    ASSERT(ACT.emit(PTZ_RIGHT, 0));
+    wait_idle();
+    ASSERT(logged("did not end a move"));
+    ASSERT(fake_now_ms() - t0 < 8000 + 4000);
+    PASS();
+}
+
+// The other motor is still switched off.
+TEST a_stuck_axis_leaves_the_other_switched_off(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_stick(MS6_PAN);
+    ASSERT(ACT.move_steps(PTZ_UPLEFT, 600, 12));
+    wait_idle();
+    ASSERT(logged("did not end a move"));
+    ASSERT(fake_holding(MS6_PAN));
+    ASSERT(released(MS6_TILT));
+    PASS();
+}
+
+// One transfer fails while the motor is switched off: tried again, and the
+// chip is not taken for silent.
+TEST a_lost_switch_off_is_tried_again(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_fail_arm_clears(1);
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 500, 0));
+    wait_idle();
+    ASSERT(released(MS6_PAN));
+    ASSERT(ACT.admits(PTZ_RIGHT));
+    PASS();
+}
+
+// A transfer lost on the bus costs nothing.
+TEST a_lost_transfer_is_tried_again(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_fail_running(MS6_TRIES - 1);
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 500, 0));
+    wait_idle();
+    ASSERT_FALSE(logged("does not answer"));
+    ASSERT_EQ(4180, fake_head(MS6_PAN));
+    ASSERT(ACT.admits(PTZ_RIGHT));
+    ASSERT(wait_pos(4180, 620));
+    PASS();
+}
+
 // One read fails while a count runs and the bus works again: the motor is
 // switched off only once the count has ended.
 TEST a_read_lost_mid_count_waits_for_the_count_to_end(void) {
     setup(TRAVEL, "3680 620\n");
     fake_place(3680, 620);
     ASSERT(open_idle());
-    fake_fail_once_running();
+    fake_fail_running(MS6_TRIES);
     ASSERT(ACT.move_steps(PTZ_RIGHT, 500, 0));
     wait_idle();
     ASSERT(logged("does not answer"));
-    ASSERT_FALSE(fake_arm_while_running());
-    ASSERT_FALSE(fake_go_while_running());
+    ASSERT_FALSE(fake_off_while_running());
+    ASSERT_FALSE(fake_go_while_full());
     ASSERT(released(MS6_PAN));
     PASS();
 }
 
-// The first axis of a go-to cannot be switched off: the count of the second
-// is dropped, so the chip answering again starts nothing.
+// The first axis of a go-to to arrive cannot be switched off: the other one's
+// count is dropped, so the chip answering again starts nothing, and that axis,
+// cut off while turning, waits for a calibration.
 TEST a_failed_switch_off_ends_the_go_to(void) {
     setup(TRAVEL, "3680 620\n");
     fake_place(3680, 620);
@@ -1458,7 +1810,7 @@ TEST a_failed_switch_off_ends_the_go_to(void) {
     wait_idle();
     ASSERT(ACT.move_steps(PTZ_DOWN, 300, 0));
     wait_idle();
-    fake_fail_once_arm_clear();
+    fake_fail_arm_clears(MS6_TRIES);
     ASSERT(ACT.preset(PTZ_PRESET_GO, 2));
     wait_idle();
     ASSERT(logged("stopped answering while the"));
@@ -1467,7 +1819,8 @@ TEST a_failed_switch_off_ends_the_go_to(void) {
     fake_advance_ms(20000);
     ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
     wait_idle();
-    ASSERT(ACT.admits(PTZ_RIGHT));
+    ASSERT(ACT.admits(PTZ_UP));
+    ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
     ASSERT_EQ(runs, fake_runs());
     PASS();
 }
@@ -1478,7 +1831,7 @@ TEST a_failed_start_up_switches_off_what_it_can(void) {
     setup(TRAVEL, NULL);
     fake_poke(MS6_REG_CTRL, MS6_ICR_NIGHT);
     fake_energise(MS6_TILT);
-    fake_fail_once_arm_clear();
+    fake_fail_arm_clears(MS6_TRIES);
     ASSERT_FALSE(ACT.open());
     ASSERT(released(MS6_TILT));
     ASSERT_EQ(0, fake_reg(MS6_REG_CTRL) & MS6_ICR_BITS);
@@ -1488,12 +1841,12 @@ TEST a_failed_start_up_switches_off_what_it_can(void) {
     PASS();
 }
 
-// What the head carries: pan, tilt, stop and the filter; no diagonals (one
-// axis runs at a time), no zoom or focus.
+// What the head carries: pan, tilt, the diagonals, stop and the filter; no
+// zoom or focus.
 TEST what_the_head_carries(void) {
     ASSERT(ACT.has(PTZ_LEFT) && ACT.has(PTZ_RIGHT) && ACT.has(PTZ_UP) && ACT.has(PTZ_DOWN));
     ASSERT(ACT.has(PTZ_STOP) && ACT.has(PTZ_DAY) && ACT.has(PTZ_NIGHT));
-    ASSERT_FALSE(ACT.has(PTZ_UPLEFT));
+    ASSERT(ACT.has(PTZ_UPLEFT) && ACT.has(PTZ_DOWNRIGHT));
     ASSERT_FALSE(ACT.has(PTZ_TELE));
     ASSERT_FALSE(ACT.has(PTZ_NEAR));
     ASSERT(ACT.honours_speed);
@@ -1547,7 +1900,7 @@ static void setup_head_at(int pan, int tilt) {
     fake_stops(7360, 1240);
 }
 
-// Asked for, both axes seek their stop once and the head ends in the middle
+// Asked for, both axes seek their stop once, at the same time, and the head ends in the middle
 // of the travel while preset 1 is not stored, and at preset 1 once it is. The
 // board's calibrate key is off: an operator asking is what starts it.
 TEST an_operator_calibration_ends_at_home(void) {
@@ -1564,6 +1917,13 @@ TEST an_operator_calibration_ends_at_home(void) {
     steps_toward_0(from, toward0);
     ASSERT_EQ(ms6_calibrate_steps(7360), toward0[MS6_PAN]);
     ASSERT_EQ(ms6_calibrate_steps(1240), toward0[MS6_TILT]);
+    // Pan sets how long it takes: 8288 steps and back 3680, at 1600.
+    ASSERT(fake_run_at(fake_runs() - 1).end_us - fake_run_at(from).start_us < 8500 * 1000);
+    // Each motor is switched off at open, at its stop and at home.
+    ASSERT_EQ(3, arm_clears(MS6_PAN, 0));
+    ASSERT_EQ(3, arm_clears(MS6_TILT, 0));
+    ASSERT_FALSE(fake_go_while_full());
+    ASSERT_FALSE(logged("ran out of steps"));
     ASSERT_EQ(3680, fake_head(MS6_PAN));
     ASSERT_EQ(620, fake_head(MS6_TILT));
     ASSERT(wait_pos(3680, 620));
@@ -1636,7 +1996,7 @@ TEST other_verbs_wait_for_a_calibration(void) {
     ASSERT(ACT.preset(PTZ_PRESET_SET, MS6_HOME_PRESET));
     wait_idle();
     // Refused from the request on, before the thread has taken it: the
-    // thread is held inside a segment of a move while the request arrives.
+    // thread is held inside a move while the request arrives.
     held_in_hook = 0;
     fake_at_ms(fake_now_ms() + 100, hold_here);
     ASSERT(ACT.emit(PTZ_RIGHT, 0));
@@ -1679,7 +2039,7 @@ TEST a_lost_axis_comes_back(void) {
     setup(TRAVEL "headCalibrate=1\n", NULL);
     fake_place(5000, 900);
     fake_stops(7360, 1240);
-    fake_at_ms(3000, do_stop);
+    fake_at_ms(500, do_stop);
     ASSERT(open_idle());
     ASSERT(logged("did not finish"));
     ASSERT_FALSE(ACT.admits(PTZ_LEFT));
@@ -1766,13 +2126,13 @@ static void *close_thread(void *arg) {
 }
 
 // Closing mid-seek (a restart of majestic, a reload of the plugin) ends it
-// after the segment on the chip: the head is still, the stop reported, and
+// once it has braked: the head is still, the stop reported, and
 // no position is left behind for the next open to trust.
 TEST a_close_mid_seek_ends_cleanly(void) {
     setup_head_at(5000, 900);
     ASSERT(open_idle());
     held_in_hook = 0;
-    fake_at_ms(fake_now_ms() + 4000, hold_here);
+    fake_at_ms(fake_now_ms() + 500, hold_here);
     ASSERT(ACT.calibrate());
     for (int i = 0; i < 10000 && held_in_hook != 1; i++) {
         usleep(200);
@@ -1804,7 +2164,7 @@ TEST a_close_mid_seek_ends_cleanly(void) {
 
 // With no travel there is no stop to seek and nothing to vouch for after.
 TEST no_calibration_without_a_travel(void) {
-    setup(NULL, NULL);
+    setup(FAST, NULL);
     ASSERT(open_idle());
     ASSERT_FALSE(ACT.can_calibrate());
     ASSERT_FALSE(ACT.calibrate());
@@ -1852,7 +2212,7 @@ static int one_seek_inside_its_bound(void) {
     return n - 2;
 }
 
-// Every segment takes three and a half times its count's time, which the
+// Every count takes three and a half times its count's time, which the
 // stepping thread still waits for: the seek runs to its end, and the core is
 // told it is over before the bound it was given has run out.
 TEST a_slow_seek_stays_inside_its_bound(void) {
@@ -1888,8 +2248,8 @@ TEST a_request_during_a_partial_start_up_seek_covers_every_axis(void) {
         fake_place(5000, 900);
         fake_stops(7360, 1240);
         cal_again = false;
-        fake_at_ms(1500, ask_and_count);   // tilt is seeking its stop
-        fake_at_ms(2500, do_stop);
+        fake_at_ms(500, ask_and_count);   // tilt is seeking its stop
+        fake_at_ms(1000, do_stop);
         ASSERT(open_idle());
         ASSERT(cal_again);
         ASSERT_EQ(0, toward0_at_ask[MS6_PAN]);   // pan was not part of it then
@@ -1926,8 +2286,8 @@ TEST a_request_during_a_recalibration_covers_every_axis(void) {
         cal_again = false;
         int from = fake_runs();
         // Into the recalibration's way back, once pan has met its stop.
-        fake_at_ms(fake_now_ms() + 26000, ask_and_count);
-        fake_at_ms(fake_now_ms() + 27000, do_stop);
+        fake_at_ms(fake_now_ms() + 13000, ask_and_count);
+        fake_at_ms(fake_now_ms() + 13500, do_stop);
         ASSERT(ACT.move_steps(PTZ_RIGHT, 2100, 0));
         wait_idle();
         ASSERT(cal_again);
@@ -1947,6 +2307,32 @@ TEST a_request_during_a_recalibration_covers_every_axis(void) {
         ASSERT(one_seek_inside_its_bound() >= 0);
         ACT.close();
     }
+    PASS();
+}
+
+// An operator's request sends pan on from where the recalibration put it back,
+// and the head is closed on the way: pan's position is not kept.
+TEST a_close_on_the_way_home_keeps_no_position(void) {
+    setup(TRAVEL "headRecalibrateSteps=2000\nheadRecalibrateIdleMs=5000\n", "3680 620\n");
+    fake_place(3680, 620);
+    fake_stops(7360, 1240);
+    ASSERT(open_idle());
+    held_in_hook = 0;
+    fake_at_ms(fake_now_ms() + 13000, ask_and_count);
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 2100, 0));
+    // Pan is back at 5780 some 16 s in and reaches home 1.5 s later.
+    fake_at_ms(fake_now_ms() + 16500, hold_here);
+    WAIT_FOR(held_in_hook == 1);
+    ASSERT_EQ(1, held_in_hook);
+    int head = fake_head(MS6_PAN);
+    ASSERT(head > 3680 && head < 5780);
+    pthread_t closer;
+    pthread_create(&closer, NULL, close_thread, NULL);
+    WAIT_FOR(at_join);
+    held_in_hook = 2;
+    pthread_join(closer, NULL);
+    int pan = 0, tilt = 0;
+    ASSERT(!read_pos(&pan, &tilt) || pan == -1);
     PASS();
 }
 
@@ -2009,17 +2395,25 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(a_move_writes_the_vendor_sequence);
     RUN_TEST(go_keeps_the_coil_bits);
     RUN_TEST(tilt_up_ramps_from_a_slow_start);
-    RUN_TEST(a_stop_lands_within_a_segment);
+    RUN_TEST(a_stop_brakes);
+    RUN_TEST(a_stop_is_short_by_default);
+    RUN_TEST(a_count_while_turning_starts_from_the_position);
+    RUN_TEST(a_late_thread_restarts_from_the_ramp);
+    RUN_TEST(a_late_thread_costs_the_position);
+    RUN_TEST(a_late_thread_keeps_the_limit_of_a_held_move);
+    RUN_TEST(too_hot_ends_the_move_and_the_position);
     RUN_TEST(speed_scales_the_step_rate);
     RUN_TEST(a_counted_move_is_exact_and_inside_its_deadline);
-    RUN_TEST(counts_on_both_axes_run_in_turn);
+    RUN_TEST(counts_on_both_axes_run_together);
+    RUN_TEST(diagonals);
+    RUN_TEST(a_fault_on_one_axis_withdraws_both);
     RUN_TEST(moves_are_clamped_at_the_stops);
     RUN_TEST(no_position_without_a_reference);
     RUN_TEST(the_saved_position_survives_a_move_that_counts_nothing);
     RUN_TEST(calibrating_when_the_board_asks);
     RUN_TEST(calibrating_only_what_was_not_saved);
     RUN_TEST(presets_set_go_and_clear);
-    RUN_TEST(a_go_to_during_a_segment_lands_on_the_preset);
+    RUN_TEST(a_go_to_during_a_move_lands_on_the_preset);
     RUN_TEST(home_is_the_middle_until_preset_1_is_stored);
     RUN_TEST(calibrating_again_after_enough_travel);
     RUN_TEST(a_stop_during_a_recalibration_lets_it_finish);
@@ -2032,6 +2426,9 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(no_clock_at_open_is_found_by_the_first_move);
     RUN_TEST(no_clock_after_open_is_found_by_the_first_move);
     RUN_TEST(a_bus_failure_withdraws_the_position);
+    RUN_TEST(a_clock_lost_during_a_move_withdraws_the_position);
+    RUN_TEST(motors_left_on_by_a_bus_failure_go_off_when_it_answers);
+    RUN_TEST(a_failed_switch_off_while_hot_is_spaced_out);
     RUN_TEST(close_while_moving);
     RUN_TEST(a_counted_move_switches_its_motor_off_at_the_end);
     RUN_TEST(a_held_move_keeps_its_motor_on_until_the_stop);
@@ -2041,6 +2438,10 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(close_switches_the_motors_off);
     RUN_TEST(a_move_that_did_not_run_switches_its_motor_off);
     RUN_TEST(a_stuck_chip_is_left_alone);
+    RUN_TEST(a_chip_stuck_late_is_noticed_soon);
+    RUN_TEST(a_stuck_axis_leaves_the_other_switched_off);
+    RUN_TEST(a_lost_switch_off_is_tried_again);
+    RUN_TEST(a_lost_transfer_is_tried_again);
     RUN_TEST(a_read_lost_mid_count_waits_for_the_count_to_end);
     RUN_TEST(a_failed_switch_off_ends_the_go_to);
     RUN_TEST(a_failed_start_up_switches_off_what_it_can);
@@ -2058,5 +2459,6 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(a_slow_seek_stays_inside_its_bound);
     RUN_TEST(a_request_during_a_partial_start_up_seek_covers_every_axis);
     RUN_TEST(a_request_during_a_recalibration_covers_every_axis);
+    RUN_TEST(a_close_on_the_way_home_keeps_no_position);
     RUN_TEST(a_request_while_the_position_is_written_starts_nothing);
 }

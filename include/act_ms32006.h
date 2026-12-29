@@ -51,7 +51,7 @@ enum { MS6_PAN = 0, MS6_TILT = 1, MS6_AXES = 2 };
 #define MS6_REG_COUNT_LO(a) ((a) ? 0x07 : 0x03)    // step count, low byte
 #define MS6_REG_ARM(a) ((a) ? 0x08 : 0x04)         // arm, direction, count bits 11..8
 #define MS6_REG_CTRL 0x09                          // GO bits and the filter coil
-#define MS6_REG_STATUS(a) ((a) ? 0x0D : 0x0B)      // 0x80 idle, 0x90 running
+#define MS6_REG_STATUS(a) ((a) ? 0x0D : 0x0B)      // the MS6_ST_ bits, steps done 11..8
 #define MS6_REG_COUNTER(a) ((a) ? 0x0E : 0x0C)     // steps done, low byte
 
 #define MS6_MODE_RESET 0x00
@@ -69,6 +69,8 @@ enum { MS6_PAN = 0, MS6_TILT = 1, MS6_AXES = 2 };
 #define MS6_ICR_BITS (MS6_ICR_DAY | MS6_ICR_NIGHT)
 #define MS6_ICR_PULSE_MS 300
 #define MS6_ST_ALIVE 0x80
+#define MS6_ST_QUEUED 0x40    // a count waits for the one running to end
+#define MS6_ST_HOT 0x20       // over temperature: the outputs are off
 #define MS6_ST_RUNNING 0x10
 
 // The chip divides its 15 MHz reference clock by 128 and by the period to
@@ -78,10 +80,10 @@ enum { MS6_PAN = 0, MS6_TILT = 1, MS6_AXES = 2 };
 #define MS6_COUNT_MAX 0x0FFF
 // The longest ramp a board may ask for, in steps.
 #define MS6_RAMP_MAX 0x3FFF
-// The rates a board may ask for. The one head this was written against
-// lost steps when started above about 1200 and has not been run below 100.
+// The rates a board may ask for. The one head this was written against ran
+// at 2000 behind a ramp, lost steps at 2400, and has not been run below 100.
 #define MS6_SPEED_MIN 100
-#define MS6_SPEED_MAX 1200
+#define MS6_SPEED_MAX 2000
 // The wait between releasing the reset and the first write after it.
 #define MS6_RESET_MS 50
 
@@ -99,9 +101,9 @@ typedef struct Ms6Config {
     // The top rate of each axis, in steps per second: what a move runs at
     // when no speed is asked for, and what speed 63 means.
     int speed[MS6_AXES];
-    // The rate a move starts at, and the steps over which it reaches the rate
-    // asked for. A stepper started at its running rate can stall, a tilt motor
-    // lifting the head first of all. ramp_steps 0 starts every move at speed.
+    // The rate a move starts and ends at, and the steps the axis takes from
+    // there to the fastest rate set for it. The acceleration that gives is
+    // used for every change of rate. ramp_steps 0 changes the rate at once.
     int start_speed[MS6_AXES];
     int ramp_steps;
     // Calibration drives each axis into its mechanical stop, which is the only
@@ -149,10 +151,11 @@ long long ms6_run_us(int count, int hz);
 unsigned char ms6_arm_byte(int dir_bit, int count);
 unsigned char ms6_count_lo(int count);
 
-// The control register with the GO bit of `axis` added to what was read, and
-// with one coil bit (or none: 0) in place of whatever coil bits it had; asked
-// for both, it clears both. A GO never touches the coil bits and a coil write
-// never touches a GO bit.
+// The control register as read with the GO bit of `axis` and no other: a GO
+// bit reads as set while its count runs, and written back it would queue that
+// count again. And as read with one coil bit (or none: 0) in place of whatever
+// coil bits it had; asked for both, it clears both. A GO never touches the coil
+// bits and a coil write never touches a GO bit.
 unsigned char ms6_ctrl_go(unsigned char ctrl, int axis);
 unsigned char ms6_ctrl_coil(unsigned char ctrl, unsigned char coil);
 
@@ -164,16 +167,17 @@ enum Ms6Health {
     MS6_DORMANT,   // answers, does not run: no reference clock
     MS6_SILENT,    // does not answer on the bus
     MS6_STUCK,     // a move did not end
+    MS6_HOT,       // over temperature, its outputs switched off by itself
 };
 enum Ms6Health ms6_probe(int status_pan, int status_tilt);   // each a byte, or -1 unread
 bool ms6_status_running(int status);
 // What the chip's state means for the head, for the log.
 const char *ms6_health_text(enum Ms6Health h);
 
-// verb -> the axis it turns and which way in position terms: -1 left or
-// down, +1 right or up. False for stop, for the diagonals (the head runs one
-// axis at a time) and for every verb a pan/tilt head does not carry.
-bool ms6_verb_axis(enum PtzVerb v, int *axis, int *dir);
+// verb -> which way it turns each axis in position terms: -1 left or down, +1
+// right or up, 0 not at all. False for stop and for every verb a pan/tilt head
+// does not carry.
+bool ms6_verb_dirs(enum PtzVerb v, int dir[MS6_AXES]);
 
 // The direction bit for a move of `axis` toward `dir` (as above) on this board.
 int ms6_dir_bit(const Ms6Config *c, int axis, int dir);
@@ -188,11 +192,12 @@ int ms6_speed_hz(const Ms6Config *c, int axis, int speed);
 // than the axis's top rate, so lowering that slows the seek too.
 int ms6_calibrate_hz(const Ms6Config *c, int axis);
 
-// A move is a chain of counted segments: the chip is given a count and runs
-// it to the end, and nothing is known that stops it sooner. So a segment is
-// kept to about MS6_SEGMENT_MS, which is how long a stop can take to land, and
-// each one is given the rate the ramp has reached.
-#define MS6_SEGMENT_MS 250
+// A move is a chain of counted segments, each at the rate the ramp has
+// reached. The chip holds one segment while it runs another and goes from one
+// to the next without a pause. MS6_SEGMENT_MS is about how long each lasts: the
+// stepping thread has that long to give the chip the next one, and a verb
+// waits up to two of them before the head answers to it.
+#define MS6_SEGMENT_MS 40
 // A segment shorter than this could be over before the first read after its
 // GO, and would then look like one the chip never ran. Its rate is lowered
 // until it lasts this long.
@@ -201,18 +206,32 @@ int ms6_calibrate_hz(const Ms6Config *c, int axis);
 typedef struct Ms6Segment {
     int count;   // steps, 0 when there is nothing left to do
     int hz;      // steps per second
+    int end_hz;  // the rate the ramp is at when it ends, for the next one
 } Ms6Segment;
 
-// The next segment of a move on `axis` toward `top_hz`, `done` steps into it,
-// with `left` steps still to go (< 0: until stopped). The rate climbs from
-// start_speed to top_hz over ramp_steps, and a counted move comes back down
-// the same slope before its end.
-Ms6Segment ms6_plan(const Ms6Config *c, int axis, int top_hz, int done, int left);
+// The next segment of a move on `axis` toward `top_hz`, with the axis turning
+// at `now_hz` (0: at rest) and `left` steps still to go (< 0: until stopped).
+// The rate climbs from start_speed at the axis's acceleration, comes down the
+// same way when top_hz is lower, and a counted move is back at start_speed at
+// its end.
+Ms6Segment ms6_plan(const Ms6Config *c, int axis, int top_hz, int now_hz, int left);
+
+// The steps an axis turning at `hz` needs to come down to its start rate,
+// where it can be stopped without losing any. 0 when it can be stopped now.
+int ms6_brake_steps(const Ms6Config *c, int axis, int hz);
+// A move planned to a count can be this many steps short of what
+// ms6_brake_steps() says at any point, from the rounding of the rates.
+#define MS6_BRAKE_SPARE 4
 
 // How long one step of `axis` takes at `speed`, in whole ms, at the slowest
 // rate the ramp gives the move: what the motion layer sizes a counted move's
 // deadline with.
 long ms6_step_ms(const Ms6Config *c, int axis, int speed);
+
+// How long `axis`, turning at up to its top rate, can take to brake and to
+// return over the steps that took, in ms: the segments already on the chip and
+// the ramp, there and back.
+long ms6_turn_ms(const Ms6Config *c, int axis);
 
 // Clamp a move of `want` (>= 0) steps in direction `dir` from `pos` to
 // [0, travel]. Returns the allowed magnitude: 0 at the stop in that direction.
@@ -226,18 +245,24 @@ int ms6_calibrate_steps(int travel);
 // The same for a board: its travel and calibrate_over where the board set one.
 int ms6_seek_steps(const Ms6Config *c, int axis);
 
-// How long a segment may run before the chip is taken for stuck: this many
-// times the time its count takes, and MS6_STUCK_MS more. A segment also waits
+// How long an axis is given to spring back from its stop in a calibration.
+#define MS6_REST_MS 300
+
+// How long a move may run before the chip is taken for stuck: this many times
+// the time its segments so far take, and MS6_STUCK_MS more. The segments on the
+// chip are held to the same from the last one it ended. A move also waits
 // up to MS6_STUCK_MS for the indexer to read idle before it is started.
 #define MS6_STUCK_TIMES 4
 #define MS6_STUCK_MS 1000
-// What one segment may take beyond those: the transfers that start it, and
-// the last look at the chip once a wait is over.
-#define MS6_SEGMENT_SLACK_MS 50
+// How many times a transfer of a move, and switching a motor off, is tried.
+#define MS6_TRIES 3
+// What a move may take beyond those: the transfers that start it, and the
+// last look at the chip once a wait is over.
+#define MS6_MOVE_SLACK_MS 100
 
-// The longest one segment can take before the stepping thread either sees it
-// done or gives up on the chip, in microseconds.
-long long ms6_segment_max_us(Ms6Segment s);
+// The longest a move whose segments take `run_us` can last before the
+// stepping thread either sees it done or gives up on the chip, in microseconds.
+long long ms6_move_max_us(long long run_us);
 
 // The longest a calibration of `axis` can take, in ms: the seek into its stop
 // at the calibration rate and the whole travel back at the axis's top rate,
