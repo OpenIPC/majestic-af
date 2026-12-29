@@ -656,6 +656,16 @@ typedef struct Move {
 typedef Ms6Segment (*NextSegment)(Move *m);
 
 // The outputs on and the chip's step count at 0, by a zero-count arm and GO.
+// A chip with no clock leaves the step counter as it was, so the next segment
+// can be checked against it (move_poll). False when a transfer failed.
+static bool zero_count(Move *m) {
+    m->seen = false;
+    return write_again(MS6_REG_COUNT_LO(m->axis), 0) &&
+           write_again(MS6_REG_ARM(m->axis),
+                       ms6_arm_byte(ms6_dir_bit(&s_cfg, m->axis, m->dir), 0)) &&
+           fire(m->axis, NULL) && (m->counter = read_again(MS6_REG_COUNTER(m->axis))) >= 0;
+}
+
 static enum Ran move_begin(Move *m) {
     int b = idle_wait(m->axis);
     if (b == 1) {
@@ -665,10 +675,7 @@ static enum Ran move_begin(Move *m) {
         return RAN_SILENT;
     }
     s_armed[m->axis] = true;
-    if (!write_again(MS6_REG_COUNT_LO(m->axis), 0) ||
-        !write_again(MS6_REG_ARM(m->axis),
-                     ms6_arm_byte(ms6_dir_bit(&s_cfg, m->axis, m->dir), 0)) ||
-        !fire(m->axis, NULL) || (m->counter = read_again(MS6_REG_COUNTER(m->axis))) < 0) {
+    if (!zero_count(m)) {
         return RAN_SILENT;
     }
     m->start_ms = io->now_ms();
@@ -770,6 +777,13 @@ static enum Ran move_poll(Move *m, NextSegment next, int tell, bool *ended, long
         }
         Ms6Segment s = next(m);
         if (s.count > 0) {
+            // The chip went idle before the move was over. A chip whose clock
+            // has stopped reads idle as well, and the segments it held were
+            // counted as run. The next one is begun as the first was, so the
+            // step counter shows whether it runs.
+            if (m->held == 0 && m->seen && !zero_count(m)) {
+                return RAN_SILENT;
+            }
             return move_give(m, s) ? RAN_OK : RAN_SILENT;
         }
         *ended = m->held == 0;
@@ -801,13 +815,18 @@ static void end_moves_locked(void) {
 
 // A move did not run as asked: every move ends, and the chip is not
 // driven again until it is known to run. Under s_mu.
-static void fault_locked(int axis, enum Ran r) {
+static void fault_locked(int axis, enum Ran r, bool partway) {
     end_moves_locked();
     s_coil = 0;
     switch (r) {
     case RAN_NOT:
-        // Nothing moved, so the position stands.
         s_health = MS6_DORMANT;
+        // The position stands when nothing moved. When the clock stopped
+        // partway, steps the chip held were counted and not run.
+        if (partway) {
+            s_known[axis] = false;
+            s_lost[axis] = limited(axis);
+        }
         break;
     case RAN_SILENT:
     case RAN_HOT:
@@ -1016,7 +1035,7 @@ static void calibrate(void) {
             }
             pthread_mutex_lock(&s_mu);
             if (r != RAN_OK) {
-                fault_locked(a, r);
+                fault_locked(a, r, m[a].done > 0);
                 ok = false;
             } else if (m[a].done < m[a].steps) {
                 stopped = true;   // the other axis brakes as well
@@ -1325,7 +1344,7 @@ static void run_moves(void) {
                     continue;   // the next pass begins it again or switches it off
                 }
                 pthread_mutex_lock(&s_mu);
-                fault_locked(a, r);
+                fault_locked(a, r, m[a].done > 0);
                 pthread_mutex_unlock(&s_mu);
             } else {
                 pthread_mutex_lock(&s_mu);

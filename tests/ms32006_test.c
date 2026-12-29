@@ -1485,6 +1485,26 @@ TEST a_bus_failure_withdraws_the_position(void) {
     PASS();
 }
 
+// The clock stops during a move: the chip reads idle at once, and the steps it
+// held are counted though they did not run. The move ends as a missing clock,
+// and the position is withdrawn.
+static void clock_off(void) { fake_clock(false); }
+TEST a_clock_lost_during_a_move_withdraws_the_position(void) {
+    setup(TRAVEL, "3680 620\n");
+    fake_place(3680, 620);
+    ASSERT(open_idle());
+    fake_at_ms(fake_now_ms() + 400, clock_off);
+    ASSERT(ACT.move_steps(PTZ_RIGHT, 2000, 0));
+    wait_idle();
+    ASSERT(logged("The SoC provides that clock"));
+    double p, t;
+    bool pk, tk;
+    ACT.position(&p, &t, &pk, &tk);
+    ASSERT_FALSE(pk);
+    ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
+    PASS();
+}
+
 // close() during a held move: the thread brakes, the motor is idle, the coil at rest, the stop reported, the position saved, the device
 // closed.
 TEST close_while_moving(void) {
@@ -2364,6 +2384,7 @@ SUITE(ms32006_backend_suite) {
     RUN_TEST(no_clock_at_open_is_found_by_the_first_move);
     RUN_TEST(no_clock_after_open_is_found_by_the_first_move);
     RUN_TEST(a_bus_failure_withdraws_the_position);
+    RUN_TEST(a_clock_lost_during_a_move_withdraws_the_position);
     RUN_TEST(close_while_moving);
     RUN_TEST(a_counted_move_switches_its_motor_off_at_the_end);
     RUN_TEST(a_held_move_keeps_its_motor_on_until_the_stop);
