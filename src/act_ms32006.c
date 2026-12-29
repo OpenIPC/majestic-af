@@ -1328,10 +1328,16 @@ static void run_moves(void) {
                 on[a] = true;
             }
         }
-        pthread_mutex_unlock(&s_mu);
         if (!on[MS6_PAN] && !on[MS6_TILT]) {
+            // A move that ended at its limit kept its direction until
+            // movable_locked() cleared it just now.
+            for (int a = 0; a < MS6_AXES; a++) {
+                at_rest_locked(a);
+            }
+            pthread_mutex_unlock(&s_mu);
             return;
         }
+        pthread_mutex_unlock(&s_mu);
         long wait = MS6_SEGMENT_MS;
         for (int a = 0; a < MS6_AXES; a++) {
             if (on[a]) {

@@ -828,6 +828,10 @@ TEST a_late_thread_keeps_the_limit_of_a_held_move(void) {
     ASSERT_EQ(7360, fake_head(MS6_PAN));
     ASSERT_FALSE(ACT.admits(PTZ_RIGHT));
     ASSERT(wait_pos(-1, 620));
+    double p, t;
+    bool pk, tk;
+    ACT.position(&p, &t, &pk, &tk);
+    ASSERT_FALSE(pk);
     PASS();
 }
 
