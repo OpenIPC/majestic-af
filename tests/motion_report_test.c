@@ -210,13 +210,14 @@ bool af_book_tick(long now) { (void)now; book_ticks++; return false; }
 bool af_alive(void) { return false; }
 static const char *port_name = "fake";
 /* The travel in degrees and the field of view; NULL: not in majestic.yaml. */
-static const char *cfg_pan_deg, *cfg_tilt_deg, *cfg_fov_h, *cfg_fov_v;
+static const char *cfg_pan_deg, *cfg_tilt_deg, *cfg_fov_h, *cfg_fov_v, *cfg_projection;
 const char *config_get_string(const char *path, const char *param) {
     (void)path;
     if (param && !strcmp(param, "headPanDegrees")) return cfg_pan_deg;
     if (param && !strcmp(param, "headTiltDegrees")) return cfg_tilt_deg;
     if (param && !strcmp(param, "lensFovH")) return cfg_fov_h;
     if (param && !strcmp(param, "lensFovV")) return cfg_fov_v;
+    if (param && !strcmp(param, "lensProjection")) return cfg_projection;
     return param && !strcmp(param, "port") ? port_name : "fake";
 }
 static int cfg_preset_max = 32, cfg_preset_ms = 300;
@@ -867,10 +868,14 @@ TEST the_frame_follows_the_zoom(void) {
     t_mag = 1.0f;
     ASSERT(strstr(motion_describe(caps, sizeof caps), " steps=1 frame=2000x827"));
     t_mag = 2.0f;
-    snprintf(want, sizeof want, " frame=%dx%d", fov_steps(7200, 360, fov_at(100, 2)),
-             fov_steps(1240, 90, fov_at(60, 2)));
+    snprintf(want, sizeof want, " frame=%dx%d",
+             fov_steps(7200, 360, fov_at(100, 2, FOV_RECTILINEAR)),
+             fov_steps(1240, 90, fov_at(60, 2, FOV_RECTILINEAR)));
     ASSERT(strstr(motion_describe(caps, sizeof caps), want));
     ASSERT(strstr(want, " frame=1232x444"));
+    cfg_projection = "equidistant";
+    ASSERT(strstr(motion_describe(caps, sizeof caps), " frame=1000x413"));
+    cfg_projection = NULL;
     fake_zooms = false;   // a lens that does not zoom is at its widest, said or not
     t_mag = -1.0f;
     ASSERT(strstr(motion_describe(caps, sizeof caps), " frame=2000x827"));

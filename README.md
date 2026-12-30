@@ -160,10 +160,12 @@ A rate of 0 is the head's own.
 | `headPositionFile`, `headPresetFile` | `/tmp/ms32006.pos`, `/etc/ms32006.presets` | ms32006 | where the position and the presets are kept |
 | `headPanDegrees`, `headTiltDegrees` | 0 | both | the angle each axis turns through from stop to stop; 0: not known |
 | `lensFovH`, `lensFovV` | 0 | any lens | the picture's field of view at the widest zoom, degrees; 0: not known |
+| `lensProjection` | `rectilinear` | any lens | how the field narrows as the lens zooms: `rectilinear` or `equidistant` (strong barrel distortion) |
 
 Where the board has measured no `headPanFrame`/`headTiltFrame`, the plugin works the
 frame out from the travel, the travel in degrees and the field of view at the zoom
-the lens is at now: `2·atan(tan(fov/2) / magnification)` of the travel's degrees. The
+the lens is at now: `2·atan(tan(fov/2) / magnification)` of the travel's degrees for a
+`rectilinear` lens, and `fov / magnification` for an `equidistant` one. The
 capability line then says ` frame=WxH`, which narrows as the lens zooms in, and the
 core offers ONVIF RelativeMove in the field-of-view space. ` turn=1` beside it says
 the plugin takes `ptzturn`, a turn given as a share of the picture. The plugin works

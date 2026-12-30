@@ -1391,10 +1391,12 @@ static bool motion_frame_from_fov(const Actuator *pt, bool zooms, int *w, int *h
         mag = 1.0f;
     }
     pt->travel(&pan, &tilt);
+    FovProjection proj = strcmp(setting_string(&SET_LENS_PROJECTION), "equidistant") == 0
+                             ? FOV_EQUIDISTANT : FOV_RECTILINEAR;
     int fw = fov_steps(pan, setting_number(&SET_HEAD_PAN_DEGREES),
-                       fov_at(setting_number(&SET_LENS_FOV_H), mag));
+                       fov_at(setting_number(&SET_LENS_FOV_H), mag, proj));
     int fh = fov_steps(tilt, setting_number(&SET_HEAD_TILT_DEGREES),
-                       fov_at(setting_number(&SET_LENS_FOV_V), mag));
+                       fov_at(setting_number(&SET_LENS_FOV_V), mag, proj));
     if (fw <= 0 || fh <= 0) {
         return false;
     }
