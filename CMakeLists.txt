@@ -154,7 +154,8 @@ if(NOT CMAKE_CROSSCOMPILING)
         src/gpiostep_calc.c src/settings.c src/proto.c)
     target_include_directories(gpiostep_head_test PRIVATE include tests src)
     target_compile_definitions(gpiostep_head_test PRIVATE FILE_BASENAME="gpiostep"
-        GS_POS_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-gpiostep.pos")
+        GS_POS_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-gpiostep.pos"
+        GS_PRESET_PATH="${CMAKE_CURRENT_BINARY_DIR}/test-gpiostep.presets")
     target_link_libraries(gpiostep_head_test PRIVATE pthread)
     add_test(NAME gpiostep_head COMMAND gpiostep_head_test)
 
