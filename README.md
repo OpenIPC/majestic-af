@@ -84,7 +84,9 @@ chosen at runtime by `ptz.actuator`, behind a small backend vtable
   known and `headCalibrate` set the head has presets: a preset stores the counted
   position, in `/etc/gpiostep.presets`, and a go-to drives pan and tilt back to it.
   Preset 1 is home: the seek at boot ends there, and until an operator stores it, home
-  is the middle of the travel. A preset is not stored while the head turns.
+  is the middle of the travel. A preset is not stored while the head turns. While the
+  seek runs the line carries ` calibrating=1` and moves and presets answer
+  `unavailable`.
 - `kmotor` — the Xiongmai V200 series' pan/tilt heads (XM530V200, XM533,
   XM535) through their motor driver, `/dev/motor`: the vendor `kmotor.ko` or
   OpenIPC's `open_motor.ko`, which OpenIPC/firmware loads when `motor_params` in

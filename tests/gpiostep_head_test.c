@@ -39,6 +39,7 @@ void ptz_motion_report(int moving, int axis, long upper_ms) {
 
 static atomic_int moves;   // ioctls made: chunks of the seek, then of moves
 static atomic_int at_pan, at_tilt;   // where the coils have turned the head, stops included
+static atomic_bool broken;  // the motor refuses every move
 static atomic_int hold_at; // the ioctl of this number waits until it is 0 again
 static void turn(atomic_int *at, int by, int travel) {
     int to = atomic_load(at) + by;
@@ -53,6 +54,10 @@ static int fake_ioctl(int fd, unsigned long req, const void *arg) {
     (void)fd;
     (void)req;
     const struct gpiostep_move *m = arg;
+    if (atomic_load(&broken)) {
+        errno = EIO;
+        return -1;
+    }
     turn(&at_pan, m->pan, 406);
     turn(&at_tilt, m->tilt, 144);
     int n = atomic_fetch_add(&moves, 1) + 1;
@@ -92,8 +97,11 @@ static void *closer(void *arg) {
 static void clean(void *arg) {
     (void)arg;
     atomic_store(&hold_at, 0);
+    atomic_store(&broken, false);
     ACT->close();
 }
+
+static bool held(void) { return atomic_load(&moves) >= atomic_load(&hold_at); }
 
 static bool idle(void) {
     pthread_mutex_lock(&s_mu);
@@ -198,13 +206,35 @@ TEST the_seek_at_boot_ends_at_home(void) {
 
 TEST presets_wait_for_homing(void) {
     fresh();
+    atomic_store(&hold_at, 3);
     ASSERT((ACT->open)());
-    ASSERT(within(homing, 2000));
+    ASSERT(within(held, 2000));
+    ASSERT(ACT->calibrating());
+    ASSERT(ACT->has_presets());
     ASSERT_FALSE(ACT->preset(PTZ_PRESET_SET, 1));
     ASSERT_FALSE(ACT->preset(PTZ_PRESET_GO, 1));
     ASSERT_FALSE(ACT->preset(PTZ_PRESET_CLEAR, 1));
+    atomic_store(&hold_at, 0);
     ASSERT(within(known, 5000));
+    ASSERT(at(203, 72));
+    ASSERT_FALSE(ACT->calibrating());
     PASS();
+}
+
+TEST no_presets_where_homing_failed(void) {
+    fresh();
+    atomic_store(&broken, true);
+    ASSERT((ACT->open)());
+    ASSERT(within(idle, 5000));
+    ASSERT_FALSE(ACT->has_presets());
+    ASSERT_FALSE(ACT->calibrating());
+    PASS();
+}
+
+// Start a go-to home and hold the motor on its sixth chunk.
+static bool go_home_held(void) {
+    atomic_store(&hold_at, atomic_load(&moves) + 6);
+    return ACT->preset(PTZ_PRESET_GO, 1) && within(held, 2000);
 }
 
 TEST a_command_takes_the_head_from_a_go_to(void) {
@@ -214,25 +244,33 @@ TEST a_command_takes_the_head_from_a_go_to(void) {
     ASSERT(ACT->move_steps(PTZ_LEFT, 150, 0));
     ASSERT(ACT->move_steps(PTZ_UP, 60, 0));
     ASSERT(at(353, 132));
-    int from = atomic_load(&moves);
-    ASSERT(ACT->preset(PTZ_PRESET_GO, 1));
-    while (atomic_load(&moves) < from + 6) {
-        usleep(1000);
-    }
+    ASSERT(go_home_held());
     ASSERT_FALSEm("a preset stored on the way", ACT->preset(PTZ_PRESET_SET, 3));
     ASSERT(ACT->emit(PTZ_STOP, 0));
+    atomic_store(&hold_at, 0);
     ASSERT(within(idle, 5000));
-    int tilt = atomic_load(&at_tilt);
-    ASSERT(tilt > 72 && atomic_load(&at_pan) > 203);
+    ASSERT(atomic_load(&at_tilt) > 72 && atomic_load(&at_pan) > 203);
 
-    from = atomic_load(&moves);
-    ASSERT(ACT->preset(PTZ_PRESET_GO, 1));
-    while (atomic_load(&moves) < from + 6) {
-        usleep(1000);
-    }
+    ASSERT(go_home_held());
     ASSERT(ACT->move_steps(PTZ_LEFT, 4, 0));   // pan only: the go-to's tilt ends as well
+    atomic_store(&hold_at, 0);
     ASSERT(within(idle, 5000));
     ASSERT(atomic_load(&at_tilt) > 72);
+    PASS();
+}
+
+TEST a_clear_leaves_a_go_to_its_target(void) {
+    fresh();
+    ASSERT((ACT->open)());
+    ASSERT(within(known, 5000));
+    ASSERT(ACT->preset(PTZ_PRESET_SET, 4));
+    atomic_store(&hold_at, atomic_load(&moves) + 1);
+    ASSERT(ACT->move_steps(PTZ_LEFT, 50, 0));
+    ASSERT(within(held, 2000));
+    ASSERT(ACT->preset(PTZ_PRESET_GO, 4));   // waits for the chunk the motor is on
+    ASSERT(ACT->preset(PTZ_PRESET_CLEAR, 4));
+    atomic_store(&hold_at, 0);
+    ASSERT(at(203, 72));
     PASS();
 }
 
@@ -245,7 +283,9 @@ int main(int argc, char **argv) {
     RUN_TEST(a_preset_brings_the_head_back);
     RUN_TEST(the_seek_at_boot_ends_at_home);
     RUN_TEST(presets_wait_for_homing);
+    RUN_TEST(no_presets_where_homing_failed);
     RUN_TEST(a_command_takes_the_head_from_a_go_to);
+    RUN_TEST(a_clear_leaves_a_go_to_its_target);
     unlink(GS_POS_PATH);
     unlink(GS_PRESET_PATH);
     GREATEST_MAIN_END();

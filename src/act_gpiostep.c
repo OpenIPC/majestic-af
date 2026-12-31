@@ -99,9 +99,11 @@ static bool s_limit_said[GS_AXES][2];
 // not set. The step thread writes the file, when it finds s_presets_dirty.
 static int s_preset[GS_PRESETS + 1][GS_AXES];
 static bool s_presets_dirty = false;
-// A go-to asked for and not yet armed: the step thread arms it between chunks, when
-// s_pos is current. s_going from then until the next command takes the head.
-static int s_goto = 0;
+// A go-to asked for and not yet armed, and where it takes each axis (-1: nowhere).
+// The step thread arms it between chunks, when s_pos is current. s_going from then
+// until the next command takes the head.
+static bool s_goto = false;
+static int s_goto_to[GS_AXES];
 static bool s_going = false;
 
 static void load_config(void) {
@@ -223,15 +225,13 @@ static int preset_target(int n, int axis) {
     return p < 0 && n == GS_HOME_PRESET && limited(axis) ? s_cfg.travel[axis] / 2 : p;
 }
 
-// Arm the go-to to preset s_goto from the position as counted now. Under s_mu, on
+// Arm the go-to to s_goto_to from the position as counted now. Under s_mu, on
 // the step thread, between chunks.
 static void goto_locked(void) {
-    int n = s_goto;
-    s_goto = 0;
+    s_goto = false;
     s_going = true;
     for (int a = 0; a < GS_AXES; a++) {
-        int to = preset_target(n, a);
-        int d = to >= 0 && s_homed[a] ? to - s_pos[a] : 0;
+        int d = s_goto_to[a] >= 0 ? s_goto_to[a] - s_pos[a] : 0;
         s_dir[a] = d > 0 ? 1 : d < 0 ? -1 : 0;
         s_left[a] = d ? (d > 0 ? d : -d) : -1;
         s_speed[a] = 0;
@@ -467,7 +467,7 @@ static bool gs_open(void) {
     load_config();
     load_presets();
     s_presets_dirty = false;
-    s_goto = 0;
+    s_goto = false;
     s_going = false;
     // Where the head is is re-learned on every open -- from the saved position
     // or a seek, against the travel just loaded. One kept from before a reopen
@@ -537,7 +537,7 @@ static bool gs_arm_locked(enum PtzVerb v, int speed, int steps) {
             return false;
         }
     }
-    s_goto = 0;
+    s_goto = false;
     if (s_going) {   // the go-to's other axis stops too: its count was the preset's
         s_dir[GS_PAN] = s_dir[GS_TILT] = 0;
         s_going = false;
@@ -586,7 +586,7 @@ static bool gs_emit(enum PtzVerb v, int speed) {
         // even for a move refused because the head was homing, and a seek given up
         // leaves an axis with no position, refusing every move until a restart.
         s_dir[GS_PAN] = s_dir[GS_TILT] = 0;
-        s_goto = 0;
+        s_goto = false;
     } else {
         // Refused rather than accepted and dropped: while the head seeks its
         // stops a direction has nowhere to go, and an axis whose seek did not
@@ -637,15 +637,24 @@ static bool gs_position(double *pan, double *tilt, bool *pan_known, bool *tilt_k
     return *pan_known || *tilt_known;
 }
 
-// Offered where there is a position to store: a travel, and a seek that finds it.
+// Offered where there is a position to store, or a seek on its way to finding one.
 static bool gs_has_presets(void) {
     pthread_mutex_lock(&s_mu);
     bool h = false;
     for (int a = 0; a < GS_AXES; a++) {
-        h = h || (s_fd >= 0 && limited(a) && (s_cfg.home || s_homed[a]));
+        h = h || (s_fd >= 0 && limited(a) &&
+                  (s_homed[a] || (s_cfg.home && (s_starting || s_homing))));
     }
     pthread_mutex_unlock(&s_mu);
     return h;
+}
+
+// The seek at boot, so a page can hold its controls back until it ends.
+static bool gs_calibrating(void) {
+    pthread_mutex_lock(&s_mu);
+    bool r = s_homing;
+    pthread_mutex_unlock(&s_mu);
+    return r;
 }
 
 // Refused while the head seeks its stops, a clear included: the seek ends at preset 1.
@@ -673,11 +682,10 @@ static bool gs_preset(enum PtzPresetOp op, int n) {
         }
     } else if (op == PTZ_PRESET_GO) {
         for (int a = 0; a < GS_AXES; a++) {
-            ok = ok || (s_homed[a] && preset_target(n, a) >= 0);
+            s_goto_to[a] = s_homed[a] ? preset_target(n, a) : -1;
+            ok = ok || s_goto_to[a] >= 0;
         }
-        if (ok) {
-            s_goto = n;
-        }
+        s_goto = ok;
     }
     if (ok) {
         pthread_cond_signal(&s_cv);
@@ -708,6 +716,7 @@ const Actuator act_gpiostep = {
     .position = gs_position,
     .preset = gs_preset,
     .has_presets = gs_has_presets,
+    .calibrating = gs_calibrating,
     .step_ms = gs_step_ms,
     .has = gs_has,
     .wake_blob = gs_wake_noop,
