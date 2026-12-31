@@ -123,4 +123,14 @@ double gs_norm_pos(const GsConfig *c, int axis, int pos);
 int gs_parse_pos(const GsConfig *c, const char *line, int pos[GS_AXES],
                  bool known[GS_AXES]);
 
+// The presets the head keeps (ptz.presetMax offers at most as many), and the one the
+// seek at boot ends at.
+#define GS_PRESETS 255
+#define GS_HOME_PRESET 1
+
+// Read a stored preset, "number pan tilt", as gs_parse_pos does the position. False
+// for a number outside 1..GS_PRESETS and for one with no known axis.
+bool gs_parse_preset(const GsConfig *c, const char *line, int *n, int pos[GS_AXES],
+                     bool known[GS_AXES]);
+
 #endif

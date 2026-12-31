@@ -157,6 +157,15 @@ int gs_parse_pos(const GsConfig *c, const char *line, int pos[GS_AXES],
     return n;
 }
 
+bool gs_parse_preset(const GsConfig *c, const char *line, int *n, int pos[GS_AXES],
+                     bool known[GS_AXES]) {
+    int used = 0;
+    if (sscanf(line, "%d%n", n, &used) != 1 || *n < 1 || *n > GS_PRESETS) {
+        return false;
+    }
+    return gs_parse_pos(c, line + used, pos, known) > 0;
+}
+
 int gs_clamp_step(int pos, int dir, int want, int travel) {
     if (want <= 0) {
         return 0;
