@@ -947,6 +947,72 @@ TEST board_needs_its_bus(void) {
     PASS();
 }
 
+static void wait_writes(int n) {
+    for (int i = 0; i < 2000 && fake_writes() < n; i++) usleep(1000);
+}
+
+// The filter on an MS41929: one 100 ms pulse a switch, the output off after it, no
+// motor turned, and nothing of it on a board that does not declare it.
+TEST ircut_filter_is_pulsed(void) {
+    write_board("lensHisilicon=0\nlensStrobeGpio=99\nlensResetGpio=98\nlensIrcut=1\n"
+                "lensWaitStream=0\n");
+    ASSERT(ACT.open());
+    ASSERT(ACT.ircut_follows_night);
+    ASSERT(ACT.has(PTZ_DAY));
+    ASSERT_EQ(0x1E03, fake_reg(0x20));
+    ASSERT_EQ(0x0000, fake_reg(0x0B));
+    ASSERT_EQ(0x0004, fake_reg(0x2C));
+    for (int i = 0; i < 2000 && !fake_bursts(); i++) usleep(1000);   // the rest pulse
+    usleep(20000);
+    const int night_first[2] = {0x0005, 0x0006};
+    const enum PtzVerb verbs[2] = {PTZ_NIGHT, PTZ_DAY};
+    for (int i = 0; i < 2; i++) {
+        fake_forget();
+        long long t0 = fake_now_us();
+        ASSERT(ACT.emit(verbs[i], 0));
+        wait_writes(2);
+        ASSERT_EQ(2, fake_writes());
+        ASSERT_EQ(0x2C, fake_write_at(0).reg);
+        ASSERT_EQ((unsigned)night_first[i], fake_write_at(0).val);
+        ASSERT_EQ(0x2C, fake_write_at(1).reg);
+        ASSERT_EQ(0x0004, fake_write_at(1).val);
+        ASSERT(fake_now_us() - t0 >= 100000);
+        ASSERT_EQ(0, fake_bursts());
+    }
+    ACT.close();
+    write_board(NULL);
+    ASSERT(ACT.open());
+    ASSERT_FALSE(ACT.ircut_follows_night);
+    ASSERT_FALSE(ACT.has(PTZ_DAY));
+    ASSERT_FALSE(ACT.emit(PTZ_DAY, 0));
+    PASS();
+}
+
+// A chip that does not answer is no lens, except on an MS41929 board, whose vendor
+// firmware never reads it: that one is driven blind.
+TEST a_chip_that_cannot_be_read(void) {
+    write_board("lensHisilicon=0\nlensStrobeGpio=99\nlensWaitStream=0\n");
+    fake_deaf(true);
+    bool plain = ACT.open();
+    write_board("lensHisilicon=0\nlensStrobeGpio=99\nlensIrcut=1\nlensWaitStream=0\n");
+    bool ircut = ACT.open();
+    fake_deaf(false);
+    ASSERT_FALSE(plain);
+    ASSERT(ircut);
+    PASS();
+}
+
+TEST ircut_directions_and_bit_order(void) {
+    ASSERT_EQ(6, ms_ircut_drive(true, false));
+    ASSERT_EQ(5, ms_ircut_drive(false, false));
+    ASSERT_EQ(5, ms_ircut_drive(true, true));
+    ASSERT_EQ(6, ms_ircut_drive(false, true));
+    ASSERT_EQ(0x34, ms_rev8(0x2C));
+    ASSERT_EQ(0x80, ms_rev8(0x01));
+    for (int v = 0; v < 256; v++) ASSERT_EQ(v, ms_rev8(ms_rev8((uint8_t)v)));
+    PASS();
+}
+
 SUITE(ms41908_backend_suite) {
     RUN_TEST(no_settings_are_the_hisilicon_board);
     RUN_TEST(board_settings);
@@ -971,6 +1037,9 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(held_focus_at_its_stop_is_not_tracked);
     RUN_TEST(saved_focus_at_zero_is_kept);
     RUN_TEST(board_needs_its_bus);
+    RUN_TEST(ircut_filter_is_pulsed);
+    RUN_TEST(a_chip_that_cannot_be_read);
+    RUN_TEST(ircut_directions_and_bit_order);
     RUN_TEST(zoom_out_overshoot_takes_up_the_slack);
     RUN_TEST(a_stop_during_the_bounce_ends_it);
     RUN_TEST(a_failed_burst_ends_the_bounce);

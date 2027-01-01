@@ -24,6 +24,7 @@ extern const MsIo fake_io;
 // at their positions and stops as last set.
 void fake_reset(void);
 void fake_device_present(bool present);
+void fake_deaf(bool deaf);   // every read answers 0, as with no data line back
 const char *fake_device(void);   // the spidev the backend opened
 
 long long fake_now_us(void);

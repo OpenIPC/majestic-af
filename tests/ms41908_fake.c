@@ -14,6 +14,7 @@ static pthread_mutex_t f_mu = PTHREAD_MUTEX_INITIALIZER;
 static unsigned f_regs[NREGS];
 static long long f_now;
 static bool f_present = true;
+static bool f_deaf;
 static bool f_open;
 static char f_dev[64];
 static FakeWrite f_writes[MAX_WRITES];
@@ -45,6 +46,7 @@ void fake_reset(void) {
 }
 
 void fake_device_present(bool present) { f_present = present; }
+void fake_deaf(bool deaf) { f_deaf = deaf; }
 const char *fake_device(void) { return f_dev; }
 
 static bool fk_open(const MsBoard *b) {
@@ -60,8 +62,8 @@ static bool fk_xfer(const unsigned char tx[3], unsigned char rx[3]) {
     pthread_mutex_lock(&f_mu);
     int a = tx[0] & 0x3f;
     if (tx[0] & 0x40) {
-        rx[1] = f_regs[a] & 0xff;
-        rx[2] = f_regs[a] >> 8;
+        rx[1] = f_deaf ? 0 : f_regs[a] & 0xff;
+        rx[2] = f_deaf ? 0 : f_regs[a] >> 8;
     } else {
         f_regs[a] = tx[1] | tx[2] << 8;
         if (f_nwrites < MAX_WRITES) {

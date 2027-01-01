@@ -210,6 +210,7 @@ static bool s_moved_manual = false;   // an operator's move stepped since the la
 // 1 = move exactly n focus microsteps in s_req_dir, 2 = home focus (ram to the near stop). abort
 // is raised by any emit() so a manual/zoom command preempts a precise move promptly.
 static pthread_cond_t s_done = PTHREAD_COND_INITIALIZER;
+static uint16_t s_ircut = 0;   // the filter pulse asked for (MS_IRCUT_IN or _OUT), 0 for none
 static int s_req_kind = 0;
 static int s_req_dir = 0;
 static int s_req_n = 0;
@@ -218,6 +219,8 @@ static int s_req_moved = 0;
 static volatile int s_req_abort = 0;
 
 static int spi_fd = -1;
+static bool s_swap_bits = false;    // the controller sends the high bit first only
+static bool s_split_read = false;   // ... and cannot receive while it sends
 static int mem_fd = -1;
 static int strobe_fd = -1;
 
@@ -350,7 +353,24 @@ static bool spidev_open(const MsBoard *b) {
     if (fd < 0) return false;   // motion.c owns the rate-limited retry logging
     uint8_t mode = (uint8_t)(b->spi_mode | MS_SPI_FLAGS), bits = 8;
     uint32_t hz = (uint32_t)b->spi_hz;
-    if (ioctl(fd, SPI_IOC_WR_MODE, &mode) < 0 ||
+    // A controller that knows neither flag (MStar's MSPI) refuses the mode. The bit order
+    // is then made here. The select level cannot be: a board built on such a controller
+    // has to turn it around itself.
+    int set = ioctl(fd, SPI_IOC_WR_MODE, &mode);
+    s_swap_bits = s_split_read = false;
+    if (set < 0 && errno == EINVAL) {
+        mode &= (uint8_t)~SPI_LSB_FIRST;
+        s_swap_bits = true;
+        set = ioctl(fd, SPI_IOC_WR_MODE, &mode);
+        if (set < 0 && errno == EINVAL) {
+            mode &= (uint8_t)~SPI_CS_HIGH;
+            set = ioctl(fd, SPI_IOC_WR_MODE, &mode);
+        }
+        if (set >= 0)
+            log_i("ms41908: %s sends the high bit first%s; bits are reversed here", b->spidev,
+                  mode & SPI_CS_HIGH ? "" : " and selects low");
+    }
+    if (set < 0 ||
         ioctl(fd, SPI_IOC_WR_BITS_PER_WORD, &bits) < 0 ||
         ioctl(fd, SPI_IOC_WR_MAX_SPEED_HZ, &hz) < 0) {
         log_e("ms41908: SPI config: %s", strerror(errno));
@@ -366,17 +386,34 @@ static void spidev_close(void) {
 }
 
 static bool spidev_xfer(const unsigned char tx[3], unsigned char rx[3]) {
-    struct spi_ioc_transfer tr = {
-        .tx_buf = (unsigned long)tx, .rx_buf = (unsigned long)rx,
+    unsigned char out[3], in[3] = {0};
+    for (int i = 0; i < 3; i++) out[i] = s_swap_bits ? ms_rev8(tx[i]) : tx[i];
+    // A write asks for nothing back: a controller that sends first and receives after
+    // would clock three more bytes into the chip, which are one more register to it.
+    bool read = tx[0] & 0x40;
+    struct spi_ioc_transfer tr[2] = {{
+        .tx_buf = (unsigned long)out, .rx_buf = read ? (unsigned long)in : 0,
         .len = 3, .speed_hz = (uint32_t)s_board.spi_hz, .bits_per_word = 8,
-    };
-    int rc = ioctl(spi_fd, SPI_IOC_MESSAGE(1), &tr);
+    }};
+    int rc;
+    if (read && s_split_read) {
+        tr[1] = tr[0];
+        tr[0].rx_buf = 0;
+        tr[0].len = 1;
+        tr[1].tx_buf = 0;
+        tr[1].rx_buf = (unsigned long)(in + 1);
+        tr[1].len = 2;
+        rc = ioctl(spi_fd, SPI_IOC_MESSAGE(2), tr);
+    } else {
+        rc = ioctl(spi_fd, SPI_IOC_MESSAGE(1), tr);
+    }
+    for (int i = 0; i < 3; i++) rx[i] = s_swap_bits ? ms_rev8(in[i]) : in[i];
     // SPI_IOC_MESSAGE returns the byte count on success. A short or zero transfer
     // means the command did not fully reach the controller, so it is a failure:
     // returning true here would advance the software position (and publish a
     // magnification) for a move the motor never got.
-    if (rc != (int)tr.len) {
-        log_e("ms41908: spi transfer %d of %u: %s", rc, (unsigned)tr.len,
+    if (rc != 3) {
+        log_e("ms41908: spi transfer %d of 3: %s", rc,
               rc < 0 ? strerror(errno) : "short");
         return false;
     }
@@ -447,8 +484,8 @@ static bool sysfs_write(const char *path, const char *val) {
     return ok;
 }
 
-// VD_FZ as a sysfs GPIO, exported if no one has, and driven low between pulses.
-static bool strobe_open(int gpio) {
+// Exports a sysfs GPIO if no one has, and makes it an output driven low.
+static bool gpio_out_low(int gpio) {
     char path[96], num[16];
     snprintf(path, sizeof path, MS_GPIO_ROOT "/gpio%d/value", gpio);
     if (access(path, F_OK) != 0) {
@@ -461,6 +498,14 @@ static bool strobe_open(int gpio) {
         log_e("ms41908: cannot make GPIO %d an output: %s", gpio, strerror(errno));
         return false;
     }
+    return true;
+}
+
+// VD_FZ as a sysfs GPIO, driven low between pulses.
+static bool strobe_open(int gpio) {
+    char path[96];
+    if (!gpio_out_low(gpio)) return false;
+    snprintf(path, sizeof path, MS_GPIO_ROOT "/gpio%d/value", gpio);
     strobe_fd = open(path, O_WRONLY);
     if (strobe_fd < 0) {
         log_e("ms41908: open %s: %s", path, strerror(errno));
@@ -492,6 +537,22 @@ static bool gpio_strobe(void) {
     return ok;
 }
 
+// The chip out of reset: low for as long as the one vendor firmware known to drive the
+// pin holds it, then high.
+#define MS_RESET_MS 500
+static bool reset_pulse(int gpio) {
+    char path[96];
+    if (!gpio_out_low(gpio)) return false;
+    usleep(MS_RESET_MS * 1000);
+    snprintf(path, sizeof path, MS_GPIO_ROOT "/gpio%d/value", gpio);
+    if (!sysfs_write(path, "1")) {
+        log_e("ms41908: reset GPIO %d: %s", gpio, strerror(errno));
+        return false;
+    }
+    usleep(10000);
+    return true;
+}
+
 static void sysfs_close(void) {
     if (strobe_fd >= 0) { close(strobe_fd); strobe_fd = -1; }
     spidev_close();
@@ -504,7 +565,7 @@ static bool sysfs_open(const MsBoard *b) {
         return false;
     }
     if (!spidev_open(b)) return false;
-    if (!strobe_open(b->strobe_gpio)) {
+    if ((b->reset_gpio >= 0 && !reset_pulse(b->reset_gpio)) || !strobe_open(b->strobe_gpio)) {
         sysfs_close();
         return false;
     }
@@ -534,17 +595,50 @@ static uint16_t spi_read(uint8_t addr) {
     return rx[1] | (rx[2] << 8);
 }
 
+static bool init_reads_back(uint16_t want20, bool last) {
+    uint16_t r21 = spi_read(0x21), r20 = spi_read(0x20);
+    bool ok = r21 == 0x0087 && r20 == want20;
+    if (ok || last)
+        log_i("ms41908: init 0x21=%#06x %s 0x20=%#06x %s", r21, r21 == 0x0087 ? "OK" : "FAIL",
+              r20, r20 == want20 ? "OK" : "FAIL");
+    return ok;
+}
+
+// On an MS41929 (MsBoard.ircut) 0x20 and 0x0B take the values the vendor firmware of
+// the one such board gives them: what those of the MS41908M do to the filter's output
+// is not known.
 static bool ms419_init(void) {
     bool w = true;
-    w &= spi_write(0x20, 0x5C02); w &= spi_write(0x22, 0x0001); w &= spi_write(0x27, 0x0001);
+    uint16_t pwm = s_board.ircut ? 0x1E03 : 0x5C02;
+    w &= spi_write(0x20, pwm); w &= spi_write(0x22, 0x0001); w &= spi_write(0x27, 0x0001);
     w &= spi_write(0x23, DUTY_MOVE); w &= spi_write(0x28, DUTY_MOVE);
     w &= spi_write(0x25, 0x0160); w &= spi_write(0x2A, 0x0160); /* zoom/focus PPS */
-    w &= spi_write(0x0B, 0x8480); w &= spi_write(0x21, 0x0087);
-    uint16_t r21 = spi_read(0x21), r20 = spi_read(0x20);
-    bool ok = w && r21 == 0x0087 && r20 == 0x5C02;
-    log_i("ms41908: init 0x21=%#06x %s 0x20=%#06x %s", r21, r21 == 0x0087 ? "OK" : "FAIL",
-          r20, r20 == 0x5C02 ? "OK" : "FAIL");
-    return ok;
+    w &= spi_write(0x0B, s_board.ircut ? 0x0000 : 0x8480); w &= spi_write(0x21, 0x0087);
+    if (s_board.ircut) w &= spi_write(MS_REG_IRCUT, MS_IRCUT_OFF);
+    if (!w) return false;
+    if (init_reads_back(pwm, false)) return true;
+    // Once more for a controller that receives only after it has sent.
+    s_split_read = true;
+    if (init_reads_back(pwm, true)) return true;
+    if (!s_board.ircut) return false;
+    // The vendor firmware of the MS41929 board never reads the chip, so its data line
+    // back may not be there.
+    log_w("ms41908: the chip does not answer reads; driving it blind");
+    return true;
+}
+
+// One pulse on the filter's output. The filter is latching and its coil is not made to
+// be driven for longer, so the output goes off whatever else fails.
+static void ircut_pulse(uint16_t drive) {
+    bool ok = spi_write(MS_REG_IRCUT, drive);
+    s_io->sleep_us(MS_IRCUT_MS * 1000);
+    bool off = false;
+    for (int i = 0; i < 3 && !off; i++) off = spi_write(MS_REG_IRCUT, MS_IRCUT_OFF);
+    if (ok && off)
+        log_i("ms41908: IR-cut filter %s", drive == ms_ircut_drive(true, s_board.ircut_inverted)
+                                               ? "in (day)" : "out (night)");
+    else
+        log_e("ms41908: the IR-cut filter's pulse did not reach the chip");
 }
 
 static long mono_us(void) {
@@ -1008,6 +1102,14 @@ static void *step_thread(void *arg) {
     (void)arg;
     pthread_mutex_lock(&s_mu);
     while (s_run) {
+        if (s_ircut) {
+            uint16_t drive = s_ircut;
+            s_ircut = 0;
+            pthread_mutex_unlock(&s_mu);
+            ircut_pulse(drive);
+            pthread_mutex_lock(&s_mu);
+            continue;
+        }
         // Before anything else can report the zoom still, so the zoom-out and its bounce
         // are one move to the core.
         if (!s_zoom_dir && !s_focus_dir && bounce_start_locked()) continue;
@@ -1303,6 +1405,7 @@ static void ms_lens_from_config(void) {
     act_ms41908.focus_backlash_steps = backlash > 0 ? backlash : MS_FOCUS_BACKLASH;
     act_ms41908.focus_sweep_lag_x100 = setting_int(&SET_LENS_SWEEP_LAG);
     act_ms41908.own_focus = !s_board.autofocus;
+    act_ms41908.ircut_follows_night = s_board.ircut;
 }
 
 void ms_board_read(MsBoard *b) {
@@ -1318,6 +1421,9 @@ void ms_board_read(MsBoard *b) {
     b->spi_hz = setting_int(&SET_LENS_SPI_HZ);
     b->hisilicon = setting_bool(&SET_LENS_HISILICON);
     b->strobe_gpio = setting_int(&SET_LENS_STROBE_GPIO);
+    b->reset_gpio = setting_int(&SET_LENS_RESET_GPIO);
+    b->ircut = setting_bool(&SET_LENS_IRCUT);
+    b->ircut_inverted = setting_bool(&SET_LENS_IRCUT_INVERTED);
     b->units[MS_ZOOM] = setting_int(&SET_LENS_ZOOM_UNITS);
     b->units[MS_FOCUS] = setting_int(&SET_LENS_FOCUS_UNITS);
     b->reverse[MS_ZOOM] = setting_bool(&SET_LENS_ZOOM_INVERTED);
@@ -1377,6 +1483,7 @@ static bool ms_open(void) {
     }
     ms_lens_from_config();
     s_focus_dir = s_zoom_dir = 0;
+    s_ircut = 0;
     s_timed_until_us = 0;
     s_focus_pos = s_zoom_pos = 0;
     s_focus_last_dir = 0;
@@ -1468,6 +1575,17 @@ static bool ms_emit(enum PtzVerb v, int speed) {
     bool is_zoom;
     int dir;
     pthread_mutex_lock(&s_mu);
+    if (v == PTZ_DAY || v == PTZ_NIGHT) {
+        // The filter's output is its own: no motor is stopped for it, and it does not
+        // wait for homing or for the sensor.
+        bool ok = s_run && s_board.ircut;
+        if (ok) {
+            s_ircut = ms_ircut_drive(v == PTZ_DAY, s_board.ircut_inverted);
+            pthread_cond_signal(&s_cv);
+        }
+        pthread_mutex_unlock(&s_mu);
+        return ok;
+    }
     if (s_home_phase) {
         // Homing: a stop is not the operator's to give this lens -- on a dome it is
         // the end of a pan, sent to both motors -- and stopping the seek would leave
@@ -1525,7 +1643,7 @@ static bool ms_emit(enum PtzVerb v, int speed) {
 static bool ms_admits(enum PtzVerb v) {
     bool is_zoom;
     int dir;
-    if (v == PTZ_STOP) return true;
+    if (v == PTZ_STOP || v == PTZ_DAY || v == PTZ_NIGHT) return true;
     pthread_mutex_lock(&s_mu);
     bool ok = !s_home_phase;
     if (ok && ms_lens_verb_axis(&s_lens, v, &is_zoom, &dir))
@@ -1535,6 +1653,7 @@ static bool ms_admits(enum PtzVerb v) {
 }
 
 static bool ms_has(enum PtzVerb v) {
+    if (v == PTZ_DAY || v == PTZ_NIGHT) return act_ms41908.ircut_follows_night;
     return v == PTZ_STOP || v == PTZ_NEAR || v == PTZ_FAR || v == PTZ_TELE || v == PTZ_WIDE;
 }
 
