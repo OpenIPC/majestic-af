@@ -564,14 +564,14 @@ static bool gs_move_steps(enum PtzVerb v, int steps, int speed) {
 
 // A count ends by itself: at its last step, at a soft limit, or when the module
 // refuses a move.
-static bool gs_counting(void) {
+static int gs_steps_left(void) {
     pthread_mutex_lock(&s_mu);
-    bool r = false;
+    int n = 0;
     for (int a = 0; a < GS_AXES; a++) {
-        r = r || (s_dir[a] && s_left[a] > 0);
+        n += s_dir[a] && s_left[a] > 0 ? s_left[a] : 0;
     }
     pthread_mutex_unlock(&s_mu);
-    return r;
+    return n;
 }
 
 // How long one step of `v` takes: a diagonal's step is one on each axis, run
@@ -723,7 +723,7 @@ const Actuator act_gpiostep = {
     .close = gs_close,
     .emit = gs_emit,
     .move_steps = gs_move_steps,
-    .counting = gs_counting,
+    .steps_left = gs_steps_left,
     .frame_steps = gs_frame_steps,
     .travel = gs_travel,
     .position = gs_position,

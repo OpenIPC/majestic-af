@@ -624,40 +624,71 @@ TEST a_step_deadline_follows_the_actuators_step_time(void) {
 
 // A tilt asked for at 24 ms a step that the kernel's 10 ms tick makes 80 ms
 // (OpenIPC/openxiongmai#175): the deadline passes while the motor still counts, and
-// must not stop it. Once it has counted out, or cannot say, the deadline ends the move.
-static atomic_bool counting;
-static bool fake_counting(void) { return atomic_load(&counting); }
-static bool stop_sent(void) {
+// must not stop it. The move ends with the last step, or once the motor stands still.
+static atomic_int left;
+static int fake_steps_left(void) { return atomic_load(&left); }
+static int events(void) {
     pthread_mutex_lock(&ev_mu);
-    bool r = false;
-    for (int i = 0; i < ev_n; i++) {
-        r = r || ev[i].v == PTZ_STOP;
-    }
+    int n = ev_n;
     pthread_mutex_unlock(&ev_mu);
-    return r;
+    return n;
+}
+// The watchdog's stop, sent after event `from`, within `ms`.
+static bool stop_within(int from, int ms) {
+    for (int t = 0;; t += 5) {
+        pthread_mutex_lock(&ev_mu);
+        bool r = false;
+        for (int i = from; i < ev_n; i++) {
+            r = r || ev[i].v == PTZ_STOP;
+        }
+        pthread_mutex_unlock(&ev_mu);
+        if (r || t >= ms) {
+            return r;
+        }
+        sleep_ms(5);
+    }
 }
 TEST a_count_slower_than_said_is_not_cut_short(void) {
     start(false);
     fake.move_steps = fake_move_steps;
-    fake.counting = fake_counting;
-    atomic_store(&counting, true);
-    ASSERT(motion_step(PTZ_UP, 1, 0));   // 1 x 100 + 1000 ms
-    sleep_ms(2500);                      // past that, and past the first extension
-    bool cut = stop_sent();
-    atomic_store(&counting, false);
-    sleep_ms(1200);
-    bool ended = stop_sent();
-    atomic_store(&counting, true);       // a held direction is not a count
-    ev_n = 0;
-    ASSERT(motion_move_at(PTZ_UP, 100, 0));
-    sleep_ms(300);
-    bool released = stop_sent();
+    fake.steps_left = fake_steps_left;
+    atomic_store(&left, 1000);
+    int from = events();
+    bool sent = motion_step(PTZ_UP, 1, 0);   // 1 x 100 + 1000 ms
+    bool cut = false;
+    for (int i = 0; i < 20 && !cut; i++) {   // 2 s, a step at a time
+        cut = stop_within(from, 100);
+        atomic_fetch_sub(&left, 1);
+    }
+    atomic_store(&left, 0);
+    bool ended = stop_within(from, 5000);
+    atomic_store(&left, 5);                  // a held direction is not a count
+    from = events();
+    bool held = motion_move_at(PTZ_UP, 100, 0);
+    bool released = stop_within(from, 5000);
     fake.move_steps = NULL;
-    fake.counting = NULL;
+    fake.steps_left = NULL;
     stop();
+    ASSERT(sent && held);
     ASSERT_FALSEm("stopped short of its count", cut);
     ASSERTm("held past its count", ended);
     ASSERTm("a held move outlived its deadline", released);
+    PASS();
+}
+
+TEST a_count_that_stands_still_is_given_up(void) {
+    start(false);
+    fake.move_steps = fake_move_steps;
+    fake.steps_left = fake_steps_left;
+    atomic_store(&left, 7);
+    int from = events();
+    bool sent = motion_step(PTZ_UP, 1, 0);
+    bool ended = stop_within(from, 8000);
+    fake.move_steps = NULL;
+    fake.steps_left = NULL;
+    stop();
+    ASSERT(sent);
+    ASSERTm("a motor that does not move holds the lens", ended);
     PASS();
 }
 
@@ -1699,6 +1730,7 @@ SUITE(motion_report_suite) {
     RUN_TEST(the_position_is_offered_where_the_motor_can_say);
     RUN_TEST(a_step_deadline_follows_the_actuators_step_time);
     RUN_TEST(a_count_slower_than_said_is_not_cut_short);
+    RUN_TEST(a_count_that_stands_still_is_given_up);
     RUN_TEST(no_head_no_head_token);
     RUN_TEST(a_head_on_its_own_port_is_reported_after_the_lens_line);
     RUN_TEST(a_head_on_the_port_is_not_said_twice);

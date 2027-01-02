@@ -278,21 +278,22 @@ TEST it_counts_until_the_last_step(void) {
     fresh();
     ASSERT((ACT->open)());
     ASSERT(within(known, 5000));
-    ASSERT_FALSE(ACT->counting());
+    ASSERT_EQ(0, ACT->steps_left());
     atomic_store(&hold_at, atomic_load(&moves) + 2);
     ASSERT(ACT->move_steps(PTZ_LEFT, 20, 0));
     ASSERT(within(held, 2000));
-    ASSERT(ACT->counting());
+    int left = ACT->steps_left();
+    ASSERT(left > 0 && left <= 20);
     atomic_store(&hold_at, 0);
     ASSERT(at(223, 72));
-    ASSERT_FALSE(ACT->counting());
+    ASSERT_EQ(0, ACT->steps_left());
     ASSERT(ACT->move_steps(PTZ_UP, 200, 0));   // further than the head goes
     ASSERT(at(223, 144));
-    ASSERT_FALSEm("still counting at the stop", ACT->counting());
+    ASSERT_EQm("still counting at the stop", 0, ACT->steps_left());
     atomic_store(&hold_at, atomic_load(&moves) + 1);
     ASSERT(ACT->emit(PTZ_RIGHT, 0));
     ASSERT(within(held, 2000));
-    ASSERT_FALSEm("a held direction is not a count", ACT->counting());
+    ASSERT_EQm("a held direction is not a count", 0, ACT->steps_left());
     ASSERT(ACT->emit(PTZ_STOP, 0));
     PASS();
 }
