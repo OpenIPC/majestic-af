@@ -35,6 +35,13 @@
 // which is far finer than the motor's own response.
 #define MOTION_TICK_MS 20
 
+// What a counted move's deadline allows beyond its steps (see
+// MOTION_STEP_MS_PER_STEP), and how far it moves on while the motor is still
+// stepping them (Actuator.counting).
+#ifndef MOTION_STEP_SLACK_MS   // a test keeps its own
+#define MOTION_STEP_SLACK_MS 1000
+#endif
+
 // How often a REPEATED open failure may be logged. The first one always is.
 #define MOTION_OPEN_LOG_MS 10000
 
@@ -344,6 +351,13 @@ static void end_move_locked(bool bounce_ok) {
     }
 }
 
+// Whether the counted move on the wire is still being stepped, where its motor
+// can say (Actuator.counting).
+static bool still_counting_locked(void) {
+    const Actuator *a = mo_counted ? owner(mo_verb) : NULL;
+    return a && a->counting && a->counting();
+}
+
 static void *motion_thread(void *arg) {
     (void)arg;
     while (mo_run) {
@@ -359,6 +373,9 @@ static void *motion_thread(void *arg) {
         unsigned gen = af_focus_gen();
         pthread_mutex_lock(&mo_mu);
         long t = now_ms();
+        if (mo_verb != PTZ_STOP && t >= mo_deadline && still_counting_locked()) {
+            mo_deadline = t + MOTION_STEP_SLACK_MS;   // slower than step_ms said
+        }
         if (mo_verb != PTZ_STOP &&
             (t >= mo_deadline ||
              (mo_bounce == 2 && mo_bounce_guided && af_zoom_mag() >= mo_bounce_mag - 0.001f))) {
@@ -830,7 +847,6 @@ static int speed_units(int pct) {
 // says a head that is turning needs to brake and come back (turn_ms). A move cut short
 // here would leave the head off its target.
 #define MOTION_STEP_MS_PER_STEP 100
-#define MOTION_STEP_SLACK_MS 1000
 
 // A verb still running on the other motor -- a zoom when a pan arrives, or the
 // other way round -- is stopped before the new one is sent. Only ever true with
