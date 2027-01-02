@@ -211,6 +211,9 @@ static bool s_moved_manual = false;   // an operator's move stepped since the la
 // is raised by any emit() so a manual/zoom command preempts a precise move promptly.
 static pthread_cond_t s_done = PTHREAD_COND_INITIALIZER;
 static uint16_t s_ircut = 0;   // the filter pulse asked for (MS_IRCUT_IN or _OUT), 0 for none
+static long long s_ircut_at = 0;    // not before this (real_now_us), after a failed one
+static bool s_ircut_hot = false;    // the filter's output may still be on
+static int s_ircut_tries = 0;       // failed attempts to put it off
 static int s_req_kind = 0;
 static int s_req_dir = 0;
 static int s_req_n = 0;
@@ -544,8 +547,9 @@ static bool reset_pulse(int gpio) {
     char path[96];
     if (!gpio_out_low(gpio)) return false;
     usleep(MS_RESET_MS * 1000);
-    snprintf(path, sizeof path, MS_GPIO_ROOT "/gpio%d/value", gpio);
-    if (!sysfs_write(path, "1")) {
+    // By "direction" too: it sets the level of the pin, "value" goes through active_low.
+    snprintf(path, sizeof path, MS_GPIO_ROOT "/gpio%d/direction", gpio);
+    if (!sysfs_write(path, "high")) {
         log_e("ms41908: reset GPIO %d: %s", gpio, strerror(errno));
         return false;
     }
@@ -572,6 +576,8 @@ static bool sysfs_open(const MsBoard *b) {
     return true;
 }
 
+static bool sysfs_reset(const MsBoard *b) { return reset_pulse(b->reset_gpio); }
+
 static const MsIo sysfs_io = {
     .open = sysfs_open,
     .close = sysfs_close,
@@ -579,6 +585,7 @@ static const MsIo sysfs_io = {
     .strobe = gpio_strobe,
     .now_us = real_now_us,
     .sleep_us = real_sleep_us,
+    .reset = sysfs_reset,
 };
 
 void ms41908_set_io(const MsIo *io) { s_test_io = io; }
@@ -627,18 +634,62 @@ static bool ms419_init(void) {
     return true;
 }
 
-// One pulse on the filter's output. The filter is latching and its coil is not made to
-// be driven for longer, so the output goes off whatever else fails.
-static void ircut_pulse(uint16_t drive) {
+#define MS_IRCUT_RETRY_US 500000   // between attempts at a pulse the bus did not take
+#define MS_IRCUT_OFF_TRIES 5        // rounds of off writes before the chip is reset
+
+static bool ircut_off(void) {
+    for (int i = 0; i < 3; i++)
+        if (spi_write(MS_REG_IRCUT, MS_IRCUT_OFF)) return true;
+    return false;
+}
+
+// The chip's reset puts the filter's output off without the bus. What follows is the
+// chip as after open, or silent until the lens is opened again.
+static bool ircut_off_by_reset(void) {
+    if (!s_io->reset || s_board.reset_gpio < 0 || !s_io->reset(&s_board)) return false;
+    log_w("ms41908: reset the chip to put the IR-cut filter's output off");
+    return true;
+}
+
+// The filter's turn on the bus: an output that did not go off first, its coil is not
+// made to be driven for longer; then a pulse asked for. The filter is latching, so a
+// pulse the bus did not take is tried again until it does or the other one is asked for.
+// Under s_mu, released around the bus; true when it was used.
+static bool ircut_service_locked(void) {
+    uint16_t drive = s_ircut;
+    if (s_ircut_hot) {
+        bool last = ++s_ircut_tries >= MS_IRCUT_OFF_TRIES;
+        pthread_mutex_unlock(&s_mu);
+        bool off = ircut_off();
+        if (!off && last && ircut_off_by_reset()) {
+            off = true;
+            ms419_init();
+        }
+        if (!off) s_io->sleep_us(MS_IRCUT_MS * 1000);
+        pthread_mutex_lock(&s_mu);
+        if (off || last) s_ircut_tries = 0;
+        s_ircut_hot = !off;
+        return true;
+    }
+    if (!drive || real_now_us() < s_ircut_at) return false;
+    bool again = s_ircut_at != 0;
+    pthread_mutex_unlock(&s_mu);
+    // A write that failed may have reached the chip all the same.
     bool ok = spi_write(MS_REG_IRCUT, drive);
     s_io->sleep_us(MS_IRCUT_MS * 1000);
-    bool off = false;
-    for (int i = 0; i < 3 && !off; i++) off = spi_write(MS_REG_IRCUT, MS_IRCUT_OFF);
-    if (ok && off)
+    bool off = ircut_off();
+    if (ok)
         log_i("ms41908: IR-cut filter %s", drive == ms_ircut_drive(true, s_board.ircut_inverted)
                                                ? "in (day)" : "out (night)");
-    else
-        log_e("ms41908: the IR-cut filter's pulse did not reach the chip");
+    else if (!again)
+        log_e("ms41908: the IR-cut filter's pulse did not reach the chip; trying again");
+    pthread_mutex_lock(&s_mu);
+    s_ircut_hot = !off;
+    if (s_ircut == drive) {
+        if (ok) s_ircut = 0;
+        s_ircut_at = ok ? 0 : real_now_us() + MS_IRCUT_RETRY_US;
+    }
+    return true;
 }
 
 static long mono_us(void) {
@@ -1102,14 +1153,7 @@ static void *step_thread(void *arg) {
     (void)arg;
     pthread_mutex_lock(&s_mu);
     while (s_run) {
-        if (s_ircut) {
-            uint16_t drive = s_ircut;
-            s_ircut = 0;
-            pthread_mutex_unlock(&s_mu);
-            ircut_pulse(drive);
-            pthread_mutex_lock(&s_mu);
-            continue;
-        }
+        if (ircut_service_locked()) continue;
         // Before anything else can report the zoom still, so the zoom-out and its bounce
         // are one move to the core.
         if (!s_zoom_dir && !s_focus_dir && bounce_start_locked()) continue;
@@ -1135,6 +1179,7 @@ static void *step_thread(void *arg) {
             // so a manual that claimed the lens between the caller's gate check and this point wins.
             const int max = s_lens.focus_max;
             while (!s_req_abort && s_focus_dir == 0 && s_zoom_dir == 0 && s_run) {
+                if (ircut_service_locked()) continue;
                 int req, burst;
                 if (kind == 2) {                         // HOME: ram to the near stop
                     if (s_focus_homed) break;
@@ -1195,6 +1240,14 @@ static void *step_thread(void *arg) {
                 s_focus_homed && !(s_state_rest && s_state_zoom == s_zoom_pos &&
                                    s_state_focus == s_focus_pos)) {
                 lens_state_rest_locked();
+                continue;
+            }
+            if (s_ircut) {   // a pulse to try again
+                struct timespec ts;
+                clock_gettime(CLOCK_REALTIME, &ts);
+                ts.tv_nsec += 100000000L;
+                if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+                pthread_cond_timedwait(&s_cv, &s_mu, &ts);
                 continue;
             }
             pthread_cond_wait(&s_cv, &s_mu);
@@ -1405,7 +1458,7 @@ static void ms_lens_from_config(void) {
     act_ms41908.focus_backlash_steps = backlash > 0 ? backlash : MS_FOCUS_BACKLASH;
     act_ms41908.focus_sweep_lag_x100 = setting_int(&SET_LENS_SWEEP_LAG);
     act_ms41908.own_focus = !s_board.autofocus;
-    act_ms41908.ircut_follows_night = s_board.ircut;
+    act_ms41908.ircut_follows_night = act_ms41908.ircut_one_shot = s_board.ircut;
 }
 
 void ms_board_read(MsBoard *b) {
@@ -1484,6 +1537,9 @@ static bool ms_open(void) {
     ms_lens_from_config();
     s_focus_dir = s_zoom_dir = 0;
     s_ircut = 0;
+    s_ircut_at = 0;
+    s_ircut_hot = false;
+    s_ircut_tries = 0;
     s_timed_until_us = 0;
     s_focus_pos = s_zoom_pos = 0;
     s_focus_last_dir = 0;
@@ -1581,6 +1637,7 @@ static bool ms_emit(enum PtzVerb v, int speed) {
         bool ok = s_run && s_board.ircut;
         if (ok) {
             s_ircut = ms_ircut_drive(v == PTZ_DAY, s_board.ircut_inverted);
+            s_ircut_at = 0;
             pthread_cond_signal(&s_cv);
         }
         pthread_mutex_unlock(&s_mu);
@@ -1832,6 +1889,9 @@ static void ms_close(void) {
         }
     }
     if (s_io) {
+        if (s_ircut_hot && !ircut_off() && !ircut_off_by_reset())
+            log_e("ms41908: the IR-cut filter's output may still be on");
+        s_ircut_hot = false;
         // A close during a move leaves the coils at DUTY_MOVE with nothing to lower it.
         if (join && !s_resting) rest_motors();
         s_io->close();

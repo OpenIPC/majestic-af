@@ -1002,6 +1002,80 @@ TEST a_chip_that_cannot_be_read(void) {
     PASS();
 }
 
+#define IRCUT_BOARD "lensHisilicon=0\nlensStrobeGpio=99\nlensIrcut=1\nlensWaitStream=0\n"
+
+static bool open_ircut(const char *more) {
+    char text[256];
+    snprintf(text, sizeof text, IRCUT_BOARD "%s", more);
+    write_board(text);
+    if (!ACT.open()) return false;
+    for (int i = 0; i < 2000 && !fake_bursts(); i++) usleep(1000);   // the rest pulse
+    usleep(20000);
+    fake_forget();
+    return true;
+}
+
+// The filter is latching: a pulse the bus did not take is sent again by itself.
+TEST ircut_pulse_is_sent_again(void) {
+    ASSERT(open_ircut(""));
+    fake_write_fails(0x2C, 0, 1);   // the drive; the off after it arrives
+    ASSERT(ACT.emit(PTZ_NIGHT, 0));
+    wait_writes(3);
+    ASSERT_EQ(3, fake_writes());
+    ASSERT_EQ(0x0004, fake_write_at(0).val);
+    ASSERT_EQ(0x0005, fake_write_at(1).val);
+    ASSERT_EQ(0x0004, fake_write_at(2).val);
+    usleep(700000);
+    ASSERT_EQ(3, fake_writes());   // and no more after it
+    PASS();
+}
+
+// The coil must not stay on: the off is sent until it arrives.
+TEST ircut_output_goes_off_later(void) {
+    ASSERT(open_ircut(""));
+    fake_write_fails(0x2C, 1, 7);
+    ASSERT(ACT.emit(PTZ_DAY, 0));
+    wait_writes(2);
+    ASSERT_EQ(0x0006, fake_write_at(0).val);
+    ASSERT_EQ(0x0004, fake_write_at(1).val);
+    ASSERT_EQ(0x0004, fake_reg(0x2C));
+    ASSERT_EQ(0, fake_resets());
+    PASS();
+}
+
+// A bus that never takes the off: the chip's reset puts it off, here and at a close.
+TEST ircut_output_goes_off_by_reset(void) {
+    ASSERT(open_ircut("lensResetGpio=98\n"));
+    fake_write_fails(0x2C, 1, -1);
+    ASSERT(ACT.emit(PTZ_DAY, 0));
+    for (int i = 0; i < 2000 && !fake_resets(); i++) usleep(1000);
+    ASSERT_EQ(1, fake_resets());
+    ASSERT_EQ(0, fake_reg(0x2C) & 3);
+    usleep(50000);
+    ASSERT_EQ(1, fake_resets());
+    PASS();
+}
+
+// The lens homes its focus for an autofocus pass: the filter does not wait for the end.
+static bool s_pulsed_by_then;
+static void look_at_filter(void) {
+    for (int i = 0; i < fake_writes(); i++)
+        if (fake_write_at(i).reg == 0x2C) s_pulsed_by_then = true;
+}
+static void switch_filter(void) {
+    ACT.emit(PTZ_NIGHT, 0);
+    fake_at_burst(2, look_at_filter);
+}
+TEST ircut_does_not_wait_for_focus_homing(void) {
+    ASSERT(open_ircut(""));
+    s_pulsed_by_then = false;
+    fake_at_burst(3, switch_filter);
+    ASSERT(ACT.focus_home());
+    ASSERT(s_pulsed_by_then);
+    ASSERT(fake_bursts() > 10);   // the homing went on after it
+    PASS();
+}
+
 TEST ircut_directions_and_bit_order(void) {
     ASSERT_EQ(6, ms_ircut_drive(true, false));
     ASSERT_EQ(5, ms_ircut_drive(false, false));
@@ -1038,6 +1112,10 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(saved_focus_at_zero_is_kept);
     RUN_TEST(board_needs_its_bus);
     RUN_TEST(ircut_filter_is_pulsed);
+    RUN_TEST(ircut_pulse_is_sent_again);
+    RUN_TEST(ircut_output_goes_off_later);
+    RUN_TEST(ircut_output_goes_off_by_reset);
+    RUN_TEST(ircut_does_not_wait_for_focus_homing);
     RUN_TEST(a_chip_that_cannot_be_read);
     RUN_TEST(ircut_directions_and_bit_order);
     RUN_TEST(zoom_out_overshoot_takes_up_the_slack);

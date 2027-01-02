@@ -72,4 +72,9 @@ void fake_at_burst(int n, void (*fn)(void));
 // Every VD_FZ pulse from now on fails: no motor turns, nothing is logged.
 void fake_strobe_fails(bool fails);
 
+// The next `skip` writes of `reg` arrive, the `n` after them fail; n < 0: all of them.
+void fake_write_fails(int reg, int skip, int n);
+
+int fake_resets(void);   // times the chip's reset was pulled
+
 #endif

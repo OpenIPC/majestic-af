@@ -192,6 +192,9 @@ typedef struct Actuator {
     // aux commands to its own MCU (the Pelco lenses): those keep getting them
     // only when an operator asks.
     bool ircut_follows_night;
+    // emit(PTZ_DAY / PTZ_NIGHT) is a pulse of its own that stops no motor and needs no
+    // stop, so motion.c sends it beside a move instead of in its place.
+    bool ircut_one_shot;
     // With own_focus, whether the lens can focus itself right now: a lens that
     // focuses on statistics fed to it cannot while none are. NULL = always.
     bool (*own_focus_now)(void);

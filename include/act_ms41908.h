@@ -253,6 +253,9 @@ typedef struct MsIo {
     bool (*done_wait)(int ch, long us);
     long long (*now_us)(void);   // monotonic
     void (*sleep_us)(long us);
+    // Optional, for a board with the chip's reset on a GPIO: a reset puts every output
+    // off, the filter's too, whatever the bus does.
+    bool (*reset)(const MsBoard *b);
 } MsIo;
 
 // Put `io` in place of the bus the board names; NULL puts that back. Only while

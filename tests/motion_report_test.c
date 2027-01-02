@@ -1377,6 +1377,22 @@ TEST night_mode_pulses_the_filter_where_the_lens_declares_it(void) {
     PASS();
 }
 
+// An operator's switch of such a filter during a timed zoom: the zoom keeps its deadline.
+TEST a_one_shot_filter_leaves_a_zoom_its_deadline(void) {
+    start(false);
+    fake.ircut_follows_night = fake.ircut_one_shot = true;
+    ASSERT(motion_move(PTZ_TELE, 300));
+    ASSERT(motion_move(PTZ_NIGHT, 5000));
+    ASSERT_EQ(2, ev_n);
+    ASSERT(event(0, 'L', PTZ_TELE));
+    ASSERT(event(1, 'L', PTZ_NIGHT));
+    for (int i = 0; i < 1500 && ev_n < 3; i++) usleep(1000);
+    ASSERT(event(2, 'L', PTZ_STOP));
+    fake.ircut_follows_night = fake.ircut_one_shot = false;
+    stop();
+    PASS();
+}
+
 // The E340's filter coil is on the pan/tilt head's chip: the pulse goes to
 // the head, the lens gets nothing, and a pan in progress is not stopped.
 TEST night_mode_pulses_the_heads_filter_and_stops_nothing(void) {
@@ -1663,6 +1679,7 @@ SUITE(motion_report_suite) {
     RUN_TEST(a_lens_without_day_and_night_leaves_them_to_the_head);
     RUN_TEST(night_mode_opens_nothing);
     RUN_TEST(a_refused_pulse_is_tried_again);
+    RUN_TEST(a_one_shot_filter_leaves_a_zoom_its_deadline);
     RUN_TEST(calibration_is_offered_before_the_heads_tokens);
     RUN_TEST(a_calibration_goes_to_the_head);
 }
