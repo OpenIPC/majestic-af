@@ -274,6 +274,30 @@ TEST a_clear_leaves_a_go_to_its_target(void) {
     PASS();
 }
 
+TEST it_counts_until_the_last_step(void) {
+    fresh();
+    ASSERT((ACT->open)());
+    ASSERT(within(known, 5000));
+    ASSERT_EQ(0, ACT->steps_left());
+    atomic_store(&hold_at, atomic_load(&moves) + 2);
+    ASSERT(ACT->move_steps(PTZ_LEFT, 20, 0));
+    ASSERT(within(held, 2000));
+    int left = ACT->steps_left();
+    ASSERT(left > 0 && left <= 20);
+    atomic_store(&hold_at, 0);
+    ASSERT(at(223, 72));
+    ASSERT_EQ(0, ACT->steps_left());
+    ASSERT(ACT->move_steps(PTZ_UP, 200, 0));   // further than the head goes
+    ASSERT(at(223, 144));
+    ASSERT_EQm("still counting at the stop", 0, ACT->steps_left());
+    atomic_store(&hold_at, atomic_load(&moves) + 1);
+    ASSERT(ACT->emit(PTZ_RIGHT, 0));
+    ASSERT(within(held, 2000));
+    ASSERT_EQm("a held direction is not a count", 0, ACT->steps_left());
+    ASSERT(ACT->emit(PTZ_STOP, 0));
+    PASS();
+}
+
 GREATEST_MAIN_DEFS();
 int main(int argc, char **argv) {
     GREATEST_MAIN_BEGIN();
@@ -286,6 +310,7 @@ int main(int argc, char **argv) {
     RUN_TEST(no_presets_where_homing_failed);
     RUN_TEST(a_command_takes_the_head_from_a_go_to);
     RUN_TEST(a_clear_leaves_a_go_to_its_target);
+    RUN_TEST(it_counts_until_the_last_step);
     unlink(GS_POS_PATH);
     unlink(GS_PRESET_PATH);
     GREATEST_MAIN_END();

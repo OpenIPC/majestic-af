@@ -35,6 +35,14 @@
 // which is far finer than the motor's own response.
 #define MOTION_TICK_MS 20
 
+// Past its deadline, a count whose steps left (Actuator.steps_left) have not changed
+// for this long has a motor that stands still, and is ended. Several times the
+// longest a working one goes without a change: two steps on a 10 ms tick, or one at
+// the slowest rate a head can be set to.
+#ifndef MOTION_STALL_MS
+#define MOTION_STALL_MS 3000
+#endif
+
 // How often a REPEATED open failure may be logged. The first one always is.
 #define MOTION_OPEN_LOG_MS 10000
 
@@ -91,6 +99,8 @@ static bool mo_reported_focus = false;
 static unsigned mo_halt_seq = 0;
 static long mo_deadline;                  // when to stop it
 static bool mo_counted = false;           // mo_verb is a counted move (motion_step)
+static int mo_left = -1;                  // past the deadline: its steps left, last time they changed
+static long mo_left_at;                   // and when that was
 static int mo_axes = 0;                   // the axes its deadline covers: 1 pan, 2 tilt
 static long mo_idle_since;                // when manual motion last ended
 // The lens MCU goes on moving focus by itself after a zoom stops (Actuator.zoom_settle_ms).
@@ -344,6 +354,21 @@ static void end_move_locked(bool bounce_ok) {
     }
 }
 
+// Past the deadline: whether the counted move on the wire is still getting somewhere,
+// where its motor can say. Asked every tick, so the move ends with its last step.
+static bool still_counting_locked(long t) {
+    const Actuator *a = mo_counted ? owner(mo_verb) : NULL;
+    int left = a && a->steps_left ? a->steps_left() : 0;
+    if (left <= 0) {
+        return false;
+    }
+    if (left != mo_left) {
+        mo_left = left;
+        mo_left_at = t;
+    }
+    return t - mo_left_at < MOTION_STALL_MS;
+}
+
 static void *motion_thread(void *arg) {
     (void)arg;
     while (mo_run) {
@@ -360,7 +385,7 @@ static void *motion_thread(void *arg) {
         pthread_mutex_lock(&mo_mu);
         long t = now_ms();
         if (mo_verb != PTZ_STOP &&
-            (t >= mo_deadline ||
+            ((t >= mo_deadline && !still_counting_locked(t)) ||
              (mo_bounce == 2 && mo_bounce_guided && af_zoom_mag() >= mo_bounce_mag - 0.001f))) {
             end_move_locked(true);
         }
@@ -1013,6 +1038,7 @@ static bool move(enum PtzVerb v, int ms, int pct, int steps) {
     mo_verb = v;
     mo_deadline = until;
     mo_counted = steps > 0;
+    mo_left = -1;
     report_motion_locked();
     mo_bounce = 0;   // a new verb, even the same zoom-out held on, ends any bounce in progress
     if (ptz_verb_is_zoom(v)) {
