@@ -1056,6 +1056,30 @@ TEST ircut_output_goes_off_by_reset(void) {
     PASS();
 }
 
+// After that reset the chip is set up until it takes it, and then the current is lowered anew.
+TEST ircut_reset_is_followed_by_the_setup(void) {
+    ASSERT(open_ircut("lensResetGpio=98\n"));
+    fake_write_fails(-1, 1, 5 * 3 + 10);   // the offs, then the writes of one setup
+    ASSERT(ACT.emit(PTZ_DAY, 0));
+    for (int i = 0; i < 2000 && !fake_bursts(); i++) usleep(1000);   // the rest pulse
+    ASSERT_EQ(1, fake_resets());
+    ASSERT_EQ(0x1E03, fake_reg(0x20));
+    ASSERT_EQ(0x0087, fake_reg(0x21));
+    ASSERT_EQ(0x0004, fake_reg(0x2C));
+    ASSERT(fake_bursts() > 0);
+    PASS();
+}
+
+// An output that cannot be put off at all: a focus request is answered, not kept waiting.
+TEST ircut_fault_lets_a_focus_request_go(void) {
+    ASSERT(open_ircut(""));
+    fake_write_fails(0x2C, 1, -1);
+    ASSERT(ACT.emit(PTZ_DAY, 0));
+    wait_writes(1);
+    ASSERT_FALSE(ACT.focus_home());
+    PASS();
+}
+
 // The lens homes its focus for an autofocus pass: the filter does not wait for the end.
 static bool s_pulsed_by_then;
 static void look_at_filter(void) {
@@ -1115,6 +1139,8 @@ SUITE(ms41908_backend_suite) {
     RUN_TEST(ircut_pulse_is_sent_again);
     RUN_TEST(ircut_output_goes_off_later);
     RUN_TEST(ircut_output_goes_off_by_reset);
+    RUN_TEST(ircut_reset_is_followed_by_the_setup);
+    RUN_TEST(ircut_fault_lets_a_focus_request_go);
     RUN_TEST(ircut_does_not_wait_for_focus_homing);
     RUN_TEST(a_chip_that_cannot_be_read);
     RUN_TEST(ircut_directions_and_bit_order);

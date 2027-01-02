@@ -53,12 +53,15 @@ static int reports(void) {
 // close is logged as PTZ_VERB_COUNT.
 static struct { char who; int v; } ev[64];
 static int ev_n;
+static pthread_mutex_t ev_mu = PTHREAD_MUTEX_INITIALIZER;   // the watchdog notes its stops
 static void note(char who, int v) {
+    pthread_mutex_lock(&ev_mu);
     if (ev_n < 64) {
         ev[ev_n].who = who;
         ev[ev_n].v = v;
         ev_n++;
     }
+    pthread_mutex_unlock(&ev_mu);
 }
 #define CLOSED PTZ_VERB_COUNT
 
@@ -948,7 +951,12 @@ static void stop_with_head(void) {
     head_opens = true;
 }
 
-static bool event(int i, char who, int v) { return i < ev_n && ev[i].who == who && ev[i].v == v; }
+static bool event(int i, char who, int v) {
+    pthread_mutex_lock(&ev_mu);
+    bool is = i < ev_n && ev[i].who == who && ev[i].v == v;
+    pthread_mutex_unlock(&ev_mu);
+    return is;
+}
 
 // Pan and tilt go to the head, zoom and focus to the lens; nothing of the
 // lens's reaches the head, and the other way round.
@@ -1386,7 +1394,7 @@ TEST a_one_shot_filter_leaves_a_zoom_its_deadline(void) {
     ASSERT_EQ(2, ev_n);
     ASSERT(event(0, 'L', PTZ_TELE));
     ASSERT(event(1, 'L', PTZ_NIGHT));
-    for (int i = 0; i < 1500 && ev_n < 3; i++) usleep(1000);
+    for (int i = 0; i < 1500 && !event(2, 'L', PTZ_STOP); i++) usleep(1000);
     ASSERT(event(2, 'L', PTZ_STOP));
     fake.ircut_follows_night = fake.ircut_one_shot = false;
     stop();

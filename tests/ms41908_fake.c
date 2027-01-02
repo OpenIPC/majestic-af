@@ -67,7 +67,7 @@ static bool fk_xfer(const unsigned char tx[3], unsigned char rx[3]) {
     if (tx[0] & 0x40) {
         rx[1] = f_deaf ? 0 : f_regs[a] & 0xff;
         rx[2] = f_deaf ? 0 : f_regs[a] >> 8;
-    } else if (a == f_bad_reg && f_bad_n && f_bad_skip-- <= 0) {
+    } else if ((a == f_bad_reg || f_bad_reg < 0) && f_bad_n && f_bad_skip-- <= 0) {
         if (f_bad_n > 0) f_bad_n--;
         f_now += 50;
         pthread_mutex_unlock(&f_mu);
@@ -145,6 +145,7 @@ static bool fk_reset(const MsBoard *b) {
     (void)b;
     pthread_mutex_lock(&f_mu);
     memset(f_regs, 0, sizeof f_regs);
+    f_duty[0] = f_duty[1] = 0;
     f_resets++;
     pthread_mutex_unlock(&f_mu);
     return true;

@@ -214,6 +214,7 @@ static uint16_t s_ircut = 0;   // the filter pulse asked for (MS_IRCUT_IN or _OU
 static long long s_ircut_at = 0;    // not before this (real_now_us), after a failed one
 static bool s_ircut_hot = false;    // the filter's output may still be on
 static int s_ircut_tries = 0;       // failed attempts to put it off
+static bool s_setup_owed = false;   // the chip was reset and has not taken its setup yet
 static int s_req_kind = 0;
 static int s_req_dir = 0;
 static int s_req_n = 0;
@@ -651,6 +652,20 @@ static bool ircut_off_by_reset(void) {
     return true;
 }
 
+// Nothing turns while the chip does not take its orders, so whoever waits for a move or
+// for the end of homing is let go: a close waits for them first. Under s_mu.
+static void give_up_moves_locked(void) {
+    s_focus_dir = s_zoom_dir = 0;
+    s_home_phase = 0;
+    s_bounce = 0;
+    s_req_abort = 1;
+    s_req_moved = 0;
+    s_req_kind = 0;
+    pthread_cond_broadcast(&s_done);
+}
+
+static void chip_is_fresh(void);
+
 // The filter's turn on the bus: an output that did not go off first, its coil is not
 // made to be driven for longer; then a pulse asked for. The filter is latching, so a
 // pulse the bus did not take is tried again until it does or the other one is asked for.
@@ -661,14 +676,23 @@ static bool ircut_service_locked(void) {
         bool last = ++s_ircut_tries >= MS_IRCUT_OFF_TRIES;
         pthread_mutex_unlock(&s_mu);
         bool off = ircut_off();
-        if (!off && last && ircut_off_by_reset()) {
-            off = true;
-            ms419_init();
-        }
-        if (!off) s_io->sleep_us(MS_IRCUT_MS * 1000);
+        bool reset = !off && last && ircut_off_by_reset();
+        if (!off && !reset) s_io->sleep_us(MS_IRCUT_MS * 1000);
         pthread_mutex_lock(&s_mu);
         if (off || last) s_ircut_tries = 0;
-        s_ircut_hot = !off;
+        if (last && !off && !reset) give_up_moves_locked();
+        s_ircut_hot = !off && !reset;
+        s_setup_owed = reset;
+        return true;
+    }
+    if (s_setup_owed) {
+        pthread_mutex_unlock(&s_mu);
+        bool ok = ms419_init();
+        if (!ok) s_io->sleep_us(MS_IRCUT_MS * 1000);
+        pthread_mutex_lock(&s_mu);
+        if (ok) chip_is_fresh();
+        else give_up_moves_locked();
+        s_setup_owed = !ok;
         return true;
     }
     if (!drive || real_now_us() < s_ircut_at) return false;
@@ -851,6 +875,14 @@ static bool move_axis(int axis, int dir, int step) {
     n[axis] = step;
     d[axis] = dir;
     return move_burst(n, d);
+}
+
+// What the chip holds after ms419_init: nothing of what the moves wrote before it.
+static void chip_is_fresh(void) {
+    s_ctrl_zoom = s_ctrl_focus = 0xFFFF;   // whatever the chip holds now is not known
+    s_intct_zoom = s_intct_focus = 0;
+    s_duty_zoom = s_duty_focus = DUTY_MOVE;   // as init left them
+    s_resting = false;
 }
 
 // Both channels to no steps at DUTY_REST. The chip takes the new duty at a VD_FZ
@@ -1540,6 +1572,7 @@ static bool ms_open(void) {
     s_ircut_at = 0;
     s_ircut_hot = false;
     s_ircut_tries = 0;
+    s_setup_owed = false;
     s_timed_until_us = 0;
     s_focus_pos = s_zoom_pos = 0;
     s_focus_last_dir = 0;
@@ -1554,10 +1587,7 @@ static bool ms_open(void) {
     // A restored magnification re-anchors zoom without a physical seek: the lens
     // did not move while the transport was down. Focus has no such restore here --
     // af2 re-homes it -- so only zoom is seeded.
-    s_ctrl_zoom = s_ctrl_focus = 0xFFFF;   // whatever the chip holds now is not known
-    s_intct_zoom = s_intct_focus = 0;
-    s_duty_zoom = s_duty_focus = DUTY_MOVE;   // as init left them
-    s_resting = false;
+    chip_is_fresh();
     s_streaming = false;   // a restarted majestic brings the sensor up again
     s_stream_told = false;
     s_stream_read_at = -1;
