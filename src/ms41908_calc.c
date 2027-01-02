@@ -153,6 +153,7 @@ void ms_board_defaults(MsBoard *b) {
     b->spi_hz = 5000000;
     b->hisilicon = true;
     b->strobe_gpio = -1;
+    b->reset_gpio = -1;
     // libxmaf writes four PSUM units per step.
     b->units[MS_ZOOM] = b->units[MS_FOCUS] = 4;
     b->stop_clear = MS_STOP_CLEAR;
@@ -210,4 +211,14 @@ int ms_track_focus(const MsBoard *b, int zoom) {
     long den = z1 - z0;
     long q = num >= 0 ? (num + den / 2) / den : -((-num + den / 2) / den);
     return f0 + (int)q;
+}
+
+uint16_t ms_ircut_drive(bool day, bool inverted) {
+    return day != inverted ? MS_IRCUT_IN : MS_IRCUT_OUT;
+}
+
+uint8_t ms_rev8(uint8_t v) {
+    v = (uint8_t)((v & 0xF0) >> 4 | (v & 0x0F) << 4);
+    v = (uint8_t)((v & 0xCC) >> 2 | (v & 0x33) << 2);
+    return (uint8_t)((v & 0xAA) >> 1 | (v & 0x55) << 1);
 }

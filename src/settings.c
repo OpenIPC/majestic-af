@@ -173,98 +173,105 @@ const Setting SET_ZOOM_OUT_SETTLE_MS = INT("zoomOutSettleMs", 0, 0, 60000, "ms",
 // The MS41908M lens's geometry (act_ms41908.c, ms_lens_from_config). The
 // defaults are the 16x LH13 lens's, so a board that sets none is as before.
 const Setting SET_LENS_ZOOM_STEPS = INT("lensZoomSteps", MS_ZOOM_MAX, 200, 20000, "steps",
-    "Lens zoom travel", "MS41908 lens only: zoom microsteps from one end stop to the other.");
+    "Lens zoom travel", "MS41908: zoom microsteps from one end stop to the other.");
 
 const Setting SET_LENS_FOCUS_STEPS = INT("lensFocusSteps", MS_FOCUS_MAX, 200, 20000, "steps",
-    "Lens focus travel", "MS41908 lens only: focus microsteps from one end stop to the other.");
+    "Lens focus travel", "MS41908: focus microsteps from one end stop to the other.");
 
 // 1.1 at the least: 1x is no zoom, and the magnification curve would divide by
 // nothing (ms41908 refuses it too).
 const Setting SET_LENS_ZOOM_MAX = {.key = "lensZoomMax", .type = SETTING_NUMBER,
     .def = (int)MS_MAG_MAX, .num_min = 1.1f, .num_max = 60, .unit = "x", .title = "Lens zoom ratio",
-    .help = "MS41908 lens only: the magnification at the tele end, more than 1; 1.88 is a "
+    .help = "MS41908: the magnification at the tele end, more than 1; 1.88 is a "
             "1.88x lens."};
 
 const Setting SET_LENS_ZOOM_REVERSED = BOOL("lensZoomReversed", 0, "Lens zoom reversed",
-    "MS41908 lens only: the zoom motor's home stop is the wide end, not the tele end.");
+    "MS41908: the zoom motor's home stop is the wide end, not the tele end.");
 
 const Setting SET_LENS_SWAP = BOOL("lensSwap", 0, "Lens motors swapped",
-    "MS41908 lens only: zoom is on the focus motor and focus on the zoom motor.");
+    "MS41908: zoom is on the focus motor and focus on the zoom motor.");
 
 // Where the chip is and how this lens is wired to it. The defaults are the
 // Hi3516A board the backend was written for (HI3516D_N81820), so it needs none.
 const Setting SET_LENS_SPIDEV = STRING("lensSpidev", "/dev/spidev1.0", NULL, "Lens SPI device",
-    "MS41908 lens only: the chip's SPI device.");
+    "MS41908: the chip's SPI device.");
 
 const Setting SET_LENS_SPI_MODE = INT("lensSpiMode", 0, 0, 3, NULL, "Lens SPI mode",
-    "MS41908 lens only: clock polarity and phase.");
+    "MS41908: clock polarity and phase.");
 
 const Setting SET_LENS_SPI_HZ = INT("lensSpiHz", 5000000, 100000, 50000000, "Hz",
     "Lens SPI clock", NULL);
 
 const Setting SET_LENS_HISILICON = BOOL("lensHisilicon", 1, "Lens on the Hi3516A pads",
-    "MS41908 lens only: reach the chip's pads, enable, VD_FZ and done interrupt through "
-    "/dev/mem, as on the Hi3516A. Off: plain spidev, with VD_FZ on the strobe GPIO.");
+    "MS41908: reach the chip's pads and signals through /dev/mem, as on the Hi3516A. "
+    "Off: plain spidev, with VD_FZ on a GPIO.");
 
 const Setting SET_LENS_STROBE_GPIO = INT("lensStrobeGpio", -1, -1, 4095, NULL,
-    "Lens VD_FZ GPIO", "MS41908 lens only, not on the Hi3516A pads: the sysfs GPIO of VD_FZ.");
+    "Lens VD_FZ GPIO", "MS41908, not on the Hi3516A pads: a sysfs GPIO.");
+
+const Setting SET_LENS_RESET_GPIO = INT("lensResetGpio", -1, -1, 4095, NULL,
+    "Lens reset GPIO", "MS41908: the chip's reset, a sysfs GPIO. -1: none.");
+
+const Setting SET_LENS_IRCUT = BOOL("lensIrcut", 0, "IR-cut filter on the lens chip",
+    "MS41929: its DC output moves the IR-cut filter, with night mode.");
+
+const Setting SET_LENS_IRCUT_INVERTED = BOOL("lensIrcutInverted", 0, "IR-cut filter inverted",
+    "Swap the filter's two directions.");
 
 const Setting SET_LENS_ZOOM_UNITS = INT("lensZoomUnits", 4, 1, MS_PSUM_MAX, NULL,
-    "Lens zoom gear", "MS41908 lens only: the chip's units per counted zoom step.");
+    "Lens zoom gear", "MS41908: the chip's units per counted zoom step.");
 
 const Setting SET_LENS_FOCUS_UNITS = INT("lensFocusUnits", 4, 1, MS_PSUM_MAX, NULL,
-    "Lens focus gear", "MS41908 lens only: the chip's units per counted focus step.");
+    "Lens focus gear", "MS41908: the chip's units per counted focus step.");
 
 const Setting SET_LENS_ZOOM_INVERTED = BOOL("lensZoomInverted", 0, "Lens zoom wired backwards",
-    "MS41908 lens only: the zoom motor's direction bit is wired the other way.");
+    "MS41908: the zoom motor's direction bit is wired the other way.");
 
 const Setting SET_LENS_FOCUS_INVERTED = BOOL("lensFocusInverted", 0,
-    "Lens focus wired backwards", "MS41908 lens only: the focus motor's direction bit is "
+    "Lens focus wired backwards", "MS41908: the focus motor's direction bit is "
     "wired the other way.");
 
 const Setting SET_LENS_FOCUS_REVERSED = BOOL("lensFocusReversed", 0, "Lens focus reversed",
-    "MS41908 lens only: the focus motor's home stop is the far end, not the near end.");
+    "MS41908: the focus motor's home stop is the far end, not the near end.");
 
 const Setting SET_LENS_STOP_CLEAR = INT("lensStopClear", MS_STOP_CLEAR, 0, 1000, "steps",
-    "Lens stop clearance", "MS41908 lens only: steps a move stays off a home stop.");
+    "Lens stop clearance", "MS41908: steps a move stays off a home stop.");
 
 const Setting SET_LENS_WAIT_STREAM = BOOL("lensWaitStream", 1, "Lens waits for the stream",
-    "MS41908 lens only: hold every move until the focus statistic reads; the chip steps "
-    "only while the sensor runs.");
+    "MS41908: hold every move until the focus statistic reads.");
 
 const Setting SET_LENS_AUTOFOCUS = BOOL("lensAutofocus", 1, "Lens autofocus after a zoom",
-    "MS41908 lens only: off books no autofocus pass after a zoom; /autofocus still runs one.");
+    "MS41908: off books no autofocus pass after a zoom; /autofocus still runs one.");
 
 const Setting SET_LENS_ZOOM_OVERSHOOT = INT("lensZoomOvershoot", 0, 0, 1000, "steps",
-    "Lens zoom-out overshoot", "MS41908 lens only: steps a zoom-out runs past where it stops "
-    "and comes back, to take up the zoom gear's slack. 0: off.");
+    "Lens zoom-out overshoot", "MS41908: steps a zoom-out runs past its stop and "
+    "back, to take up the gear's slack. 0: off.");
 
 const Setting SET_LENS_FOCUS_BACKLASH = INT("lensFocusBacklash", 0, 0, 1000, "steps",
-    "Lens focus backlash", "MS41908 lens only: steps of slack in the focus gear on a reversal, "
-    "which autofocus takes up when it lands. 0: the built-in estimate.");
+    "Lens focus backlash", "MS41908: slack in the focus gear on a reversal, which "
+    "autofocus takes up. 0: the built-in estimate.");
 
 // The search that moves the lens once a frame and reads every frame (afsweep):
 // off unless the board measured how late the statistic shows the lens.
 const Setting SET_LENS_SWEEP_LAG = INT("lensSweepLag", 0, 0, 1000, "1/100 frame",
-    "Lens sweep lag", "MS41908 lens only: frames between a focus position and the focus "
-    "reading that shows it, in hundredths (205: 2.05 frames). Set, autofocus sweeps the "
-    "lens once and reads every frame, where the core has a frame clock. 0: off.");
+    "Lens sweep lag", "MS41908: frames from a focus position to the reading that "
+    "shows it, in hundredths (205: 2.05). Set, autofocus sweeps once and reads every "
+    "frame, where the core has a frame clock. 0: off.");
 
 const Setting SET_LENS_SWEEP_STEP_HZ = INT("lensSweepStepHz", 400, 50, 2000, "steps/s",
-    "Lens sweep step rate", "MS41908 lens only: the focus steps a second the motor keeps "
+    "Lens sweep step rate", "MS41908: the focus steps a second the motor keeps "
     "count at during a sweep.");
 
 const Setting SET_LENS_SWEEP_TURN = INT("lensSweepTurn", 75, 10, 95, "%",
-    "Lens sweep burst", "MS41908 lens only: how much of each frame a sweep's burst turns "
-    "for. The lag was measured with it.");
+    "Lens sweep burst", "MS41908: how much of each frame a sweep's burst turns for.");
 
 const Setting SET_LENS_TRACK = STRING("lensTrack", "", NULL, "Lens focus tracking",
-    "MS41908 lens only: focus for zoom positions, zoom:focus,... in steps from the home "
-    "stops, zoom ascending. Focus follows the zoom along it. Empty: none.");
+    "MS41908: zoom:focus,... in steps from the home stops, zoom ascending. Focus "
+    "follows the zoom along it. Empty: none.");
 
 const Setting SET_LENS_HOME = BOOL("lensHome", 0, "Home the lens at start",
-    "MS41908 lens only: drive zoom and focus into their end stops when the lens opens, then "
-    "zoom back to where it was, so no position is ever a guess.");
+    "MS41908: drive zoom and focus into their end stops when the lens opens, then "
+    "back to where they were.");
 
 static const ActuatorChoice af_algorithms[] = {
     {"af2", "AF2 bounded search"},
@@ -455,6 +462,9 @@ const Setting *const settings_all[] = {
     &SET_LENS_SPI_HZ,
     &SET_LENS_HISILICON,
     &SET_LENS_STROBE_GPIO,
+    &SET_LENS_RESET_GPIO,
+    &SET_LENS_IRCUT,
+    &SET_LENS_IRCUT_INVERTED,
     &SET_LENS_ZOOM_UNITS,
     &SET_LENS_FOCUS_UNITS,
     &SET_LENS_ZOOM_INVERTED,

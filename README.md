@@ -304,6 +304,9 @@ the backend was written for.
 | `lensSpiMode`, `lensSpiHz` | 0, 5000000 | clock polarity and phase (0..3) and rate; LSB first and chip select high are always set |
 | `lensHisilicon` | true | the Hi3516A pinmux, chip-enable GPIO, VD_FZ GPIO and done interrupt, through `/dev/mem` |
 | `lensStrobeGpio` | -1 | with `lensHisilicon` off: the sysfs GPIO number of VD_FZ, exported if needed |
+| `lensResetGpio` | -1 | with `lensHisilicon` off: the sysfs GPIO number of the chip's reset, pulsed low when the lens opens |
+| `lensIrcut` | false | the chip is an MS41929 and its DC output moves the IR-cut filter, which then follows night mode (`/ptz?move=day` and `night` move it by hand) |
+| `lensIrcutInverted` | false | the filter's two directions are swapped |
 | `lensZoomUnits`, `lensFocusUnits` | 4 | PSUM units per counted step (the gear ratio); a burst never exceeds 255 units |
 | `lensZoomInverted`, `lensFocusInverted` | false | the motor's direction bit is wired the other way |
 | `lensZoomSteps`, `lensFocusSteps` | 2610, 1280 | steps from stop to stop |

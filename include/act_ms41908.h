@@ -8,6 +8,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "proto.h"
 
@@ -126,6 +127,23 @@ int ms_burst_intct(int psum, unsigned oscin_hz, long rot_us);
 // figure is outside [MS_OSCIN_MIN_HZ, MS_OSCIN_MAX_HZ] -- a timing that cannot be right.
 unsigned ms_oscin_from_rotation(int intct, int psum, long rot_us);
 
+// The MS41929's DC output (0x2C), on the chips that have one: bit 2 enables it, bits 0
+// and 1 drive it one way or the other. Values and the pulse length are those of the
+// vendor firmware of an MSC316DM camera, and which way is in was seen on that camera
+// (OpenIPC/majestic#527).
+#define MS_REG_IRCUT 0x2C
+#define MS_IRCUT_OFF 0x0004
+#define MS_IRCUT_IN 0x0006   // the filter in, unless the output is inverted
+#define MS_IRCUT_OUT 0x0005
+#define MS_IRCUT_MS 100
+
+// What to write to MS_REG_IRCUT to move the filter in (day) or out (night).
+uint16_t ms_ircut_drive(bool day, bool inverted);
+
+// A byte with its bits in reverse order, for an SPI controller that cannot send the
+// low bit first.
+uint8_t ms_rev8(uint8_t v);
+
 struct MsBoard;
 
 // The lens's own record of where it stands (see act_ms41908.c, MS_LENS_STATE): one
@@ -173,6 +191,11 @@ typedef struct MsBoard {
     // chip itself and VD_FZ is the sysfs GPIO strobe_gpio.
     bool hisilicon;
     int strobe_gpio;   // -1: none
+    int reset_gpio;    // the chip's RSTB, pulsed low at open; -1: not ours to drive
+    // The chip is an MS41929 and its DC output carries the camera's IR-cut filter;
+    // inverted: the output is wired the other way round.
+    bool ircut;
+    bool ircut_inverted;
     // Per axis (MS_ZOOM, MS_FOCUS): PSUM units per counted step, and whether the
     // direction bit is inverted (set moves the axis toward its home stop).
     int units[MS_AXES];
@@ -230,6 +253,9 @@ typedef struct MsIo {
     bool (*done_wait)(int ch, long us);
     long long (*now_us)(void);   // monotonic
     void (*sleep_us)(long us);
+    // Optional, for a board with the chip's reset on a GPIO: a reset puts every output
+    // off, the filter's too, whatever the bus does.
+    bool (*reset)(const MsBoard *b);
 } MsIo;
 
 // Put `io` in place of the bus the board names; NULL puts that back. Only while

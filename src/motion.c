@@ -936,6 +936,17 @@ static bool move(enum PtzVerb v, int ms, int pct, int steps) {
     if (!can) {
         return false;
     }
+    if (v == PTZ_DAY || v == PTZ_NIGHT) {
+        // A move under way keeps its verb and its deadline.
+        pthread_mutex_lock(&mo_mu);
+        const Actuator *f = mo_open ? owner(v) : NULL;
+        bool one_shot = f && f->ircut_one_shot;
+        bool ok = one_shot && f->emit(v, 0);
+        pthread_mutex_unlock(&mo_mu);
+        if (one_shot) {
+            return ok;
+        }
+    }
 
     // Outside the lock: the pass must be told to abandon its moves before we
     // take the wire, and these take the engine's own mutex.

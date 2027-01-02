@@ -14,6 +14,7 @@ static pthread_mutex_t f_mu = PTHREAD_MUTEX_INITIALIZER;
 static unsigned f_regs[NREGS];
 static long long f_now;
 static bool f_present = true;
+static bool f_deaf;
 static bool f_open;
 static char f_dev[64];
 static FakeWrite f_writes[MAX_WRITES];
@@ -28,6 +29,8 @@ static int f_slack[2], f_taken[2];
 static bool f_invert[2];
 static int f_hook_at;
 static bool f_strobe_fails;
+static int f_bad_reg, f_bad_skip, f_bad_n;
+static int f_resets;
 static void (*f_hook)(void);
 
 void fake_reset(void) {
@@ -40,11 +43,13 @@ void fake_reset(void) {
     f_hook = NULL;
     f_hook_at = 0;
     f_strobe_fails = false;
+    f_bad_n = f_resets = 0;
     f_slack[0] = f_slack[1] = f_taken[0] = f_taken[1] = 0;
     pthread_mutex_unlock(&f_mu);
 }
 
 void fake_device_present(bool present) { f_present = present; }
+void fake_deaf(bool deaf) { f_deaf = deaf; }
 const char *fake_device(void) { return f_dev; }
 
 static bool fk_open(const MsBoard *b) {
@@ -60,8 +65,13 @@ static bool fk_xfer(const unsigned char tx[3], unsigned char rx[3]) {
     pthread_mutex_lock(&f_mu);
     int a = tx[0] & 0x3f;
     if (tx[0] & 0x40) {
-        rx[1] = f_regs[a] & 0xff;
-        rx[2] = f_regs[a] >> 8;
+        rx[1] = f_deaf ? 0 : f_regs[a] & 0xff;
+        rx[2] = f_deaf ? 0 : f_regs[a] >> 8;
+    } else if ((a == f_bad_reg || f_bad_reg < 0) && f_bad_n && f_bad_skip-- <= 0) {
+        if (f_bad_n > 0) f_bad_n--;
+        f_now += 50;
+        pthread_mutex_unlock(&f_mu);
+        return false;
     } else {
         f_regs[a] = tx[1] | tx[2] << 8;
         if (f_nwrites < MAX_WRITES) {
@@ -131,6 +141,16 @@ static void fk_sleep_us(long us) {
     pthread_mutex_unlock(&f_mu);
 }
 
+static bool fk_reset(const MsBoard *b) {
+    (void)b;
+    pthread_mutex_lock(&f_mu);
+    memset(f_regs, 0, sizeof f_regs);
+    f_duty[0] = f_duty[1] = 0;
+    f_resets++;
+    pthread_mutex_unlock(&f_mu);
+    return true;
+}
+
 const MsIo fake_io = {
     .open = fk_open,
     .close = fk_close,
@@ -138,6 +158,7 @@ const MsIo fake_io = {
     .strobe = fk_strobe,
     .now_us = fk_now_us,
     .sleep_us = fk_sleep_us,
+    .reset = fk_reset,
 };
 
 long long fake_now_us(void) { return fk_now_us(); }
@@ -222,6 +243,21 @@ int fake_pos(int ch) {
 int fake_lost(int ch) {
     pthread_mutex_lock(&f_mu);
     int n = f_lost[ch];
+    pthread_mutex_unlock(&f_mu);
+    return n;
+}
+
+void fake_write_fails(int reg, int skip, int n) {
+    pthread_mutex_lock(&f_mu);
+    f_bad_reg = reg;
+    f_bad_skip = skip;
+    f_bad_n = n;
+    pthread_mutex_unlock(&f_mu);
+}
+
+int fake_resets(void) {
+    pthread_mutex_lock(&f_mu);
+    int n = f_resets;
     pthread_mutex_unlock(&f_mu);
     return n;
 }
